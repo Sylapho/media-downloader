@@ -1,8 +1,10 @@
 [package]
 name = "media-downloader"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "Lightweight desktop media downloader built with Tauri, Rust, yt-dlp and FFmpeg"
+authors = ["Arthur Dubos"]
+license = "MIT"
+repository = "https://github.com/Sylapho/media-downloader"
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

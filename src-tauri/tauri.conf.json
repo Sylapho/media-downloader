@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "media-downloader",
+  "productName": "Media Downloader",
   "version": "0.1.0",
   "identifier": "com.arthur.media-downloader",
   "build": {
@@ -17,7 +17,9 @@
         "dragDropEnabled": false,
         "title": "Media Downloader",
         "width": 800,
-        "height": 600
+        "height": 600,
+        "minWidth": 640,
+        "minHeight": 480
       }
     ],
     "security": {

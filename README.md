@@ -34,14 +34,16 @@ Only download content you are authorized to access, and respect applicable laws 
 
 The application shell runs locally; the downloader features are being developed incrementally.
 
-- [ ] [CORE-001: Configure project tooling and quality checks](https://github.com/Sylapho/media-downloader/issues/1)
-- [ ] [CORE-002: Detect yt-dlp and FFmpeg dependencies from Rust](https://github.com/Sylapho/media-downloader/issues/2)
-- [ ] [CORE-003: Extract media metadata with yt-dlp](https://github.com/Sylapho/media-downloader/issues/3)
-- [ ] [UI-001: Build the application's main layout](https://github.com/Sylapho/media-downloader/issues/4)
-- [ ] [UI-002: Connect URL input and media preview to Rust extraction](https://github.com/Sylapho/media-downloader/issues/5)
-- [ ] [CORE-004: Support yt-dlp JavaScript runtimes reliably](https://github.com/Sylapho/media-downloader/issues/6)
-- [ ] [SEC-001: Define and enforce extraction and WebView security boundaries](https://github.com/Sylapho/media-downloader/issues/7)
-- [ ] [DOWNLOAD-001: Define download profiles and safe format selection](https://github.com/Sylapho/media-downloader/issues/8)
+- [x] [CORE-001: Configure project tooling and quality checks](https://github.com/Sylapho/media-downloader/issues/1)
+- [x] [CORE-002: Detect yt-dlp and FFmpeg dependencies from Rust](https://github.com/Sylapho/media-downloader/issues/2)
+- [x] [CORE-003: Extract media metadata with yt-dlp](https://github.com/Sylapho/media-downloader/issues/3)
+- [x] [UI-001: Build the application's main layout](https://github.com/Sylapho/media-downloader/issues/4)
+- [x] [UI-002: Connect URL input and media preview to Rust extraction](https://github.com/Sylapho/media-downloader/issues/5)
+- [x] [CORE-004: Support yt-dlp JavaScript runtimes reliably](https://github.com/Sylapho/media-downloader/issues/6)
+- [x] [SEC-001: Define and enforce extraction and WebView security boundaries](https://github.com/Sylapho/media-downloader/issues/7)
+- [x] [DOWNLOAD-001: Define download profiles and safe format selection](https://github.com/Sylapho/media-downloader/issues/8)
+- [x] [DOWNLOAD-002: Choose and validate local download destinations](https://github.com/Sylapho/media-downloader/issues/9)
+- [x] [DOWNLOAD-003: Implement one end-to-end download in Rust](https://github.com/Sylapho/media-downloader/issues/10)
 
 Later milestones include detailed progress, cancellation controls, download queues, history, packaging of external tools, and native installers. See [GitHub Issues](https://github.com/Sylapho/media-downloader/issues) for progress.
 
@@ -146,7 +148,7 @@ Default tests use fixtures without network/media tools. The full preview contrac
 cargo test --manifest-path src-tauri/Cargo.toml --locked installed_yt_dlp_accepts_generated_selectors_and_progressive_fallback_without_downloading -- --ignored --nocapture
 ```
 
-Selector and processing semantics follow [yt-dlp format selection](https://github.com/yt-dlp/yt-dlp#format-selection) and [post-processing options](https://github.com/yt-dlp/yt-dlp#post-processing-options). Conversion implementation, playlists and actual downloads remain outside this issue.
+Selector and processing semantics follow [yt-dlp format selection](https://github.com/yt-dlp/yt-dlp#format-selection) and [post-processing options](https://github.com/yt-dlp/yt-dlp#post-processing-options). Playlists remain out of scope; the executor described in **One download** runs these plans.
 
 ### JavaScript runtimes and EJS on Windows
 
@@ -208,7 +210,7 @@ The generated demo logos and favicon are removed. `static/favicon.svg` is the so
 
 Only one extraction can be active. The input and navigation remain usable while it loads. Editing the URL immediately clears the old preview and invalidates the active request, even if the user later returns to the same URL. Its late success/error is ignored; after the current check finishes (Rust enforces a 30-second maximum), submit the new URL. Repeated clicks/Enter cannot launch concurrent extractions. There is no automatic analysis on typing or polling.
 
-Unknown fields remain explicit (untitled media, unknown uploader/duration/streams, unavailable thumbnail or no format information). A failed or unapproved thumbnail falls back without losing metadata. Only credential-free HTTPS thumbnails from the exact origins in [security-policy.json](security-policy.json) are loaded, with no referrer: currently YouTube's `i.ytimg.com` and Vimeo's `i.vimeocdn.com`. Other public media sites remain usable with a thumbnail fallback. Metadata stays escaped text and images never become links or privileged navigation. Format labels distinguish audio-only, video-only, combined and unknown streams and show the source container/codecs. Exact and estimated file sizes are distinguished. They do not promise downloadable MP3/MP4 output, merging or conversion. Download controls remain unavailable.
+Unknown fields remain explicit (untitled media, unknown uploader/duration/streams, unavailable thumbnail or no format information). A failed or unapproved thumbnail falls back without losing metadata. Only credential-free HTTPS thumbnails from the exact origins in [security-policy.json](security-policy.json) are loaded, with no referrer: currently YouTube's `i.ytimg.com` and Vimeo's `i.vimeocdn.com`. Other public media sites remain usable with a thumbnail fallback. Metadata stays escaped text and images never become links or privileged navigation. Format labels distinguish audio-only, video-only, combined and unknown streams and show the source container/codecs. Exact and estimated file sizes are distinguished. The table describes what the source provides; the file actually produced is chosen in **Output choices**.
 
 The interface is available in English and French. **Settings → Language** switches it immediately; the choice is stored locally in the WebView (`localStorage`, key `media-downloader.locale`) and defaults to French when the system language is French, English otherwise. Strings live in `src/lib/i18n/en.ts` and `src/lib/i18n/fr.ts`; the French dictionary is typed against the English keys, so `pnpm check` reports any missing translation. Fixed Rust messages stay in English in Rust and are translated by error code in the frontend, falling back to the original message for unknown codes.
 
@@ -218,9 +220,9 @@ Opening Settings runs one destination check and one local dependency check for y
 
 In Settings, **Choose folder** opens the native single-folder dialog. Cancellation keeps the previous choice. The default is the OS user's Downloads folder (including OS redirection); folders are never created automatically at the destination. **Use Downloads** clears the saved choice. A validated selection is saved as a versioned `destination.json` in Tauri's application configuration directory (`%APPDATA%/com.arthur.media-downloader` on Windows), using a temporary file and atomic replacement. Corrupt/unreadable preferences fail with guidance and can be reset or replaced by a new selection. A saved folder that disappears stays selected but unavailable until restored or explicitly changed; there is no silent fallback. Selection does not start a download or leave output placeholders.
 
-Rust resolves the existing absolute directory, performs a real exclusive one-byte write probe (closed and removed immediately), and checks space available to the current user with `fs4`. Permission, disconnected-drive, no-space and space-query failures block preparation. Below 64 MiB a warning is shown; a metadata size estimate is never treated as a reliable fit calculation. The future executor must revalidate immediately before writing and handle disk errors throughout the write, since available space and permissions can change.
+Rust resolves the existing absolute directory, performs a real exclusive one-byte write probe (closed and removed immediately), and checks space available to the current user with `fs4`. Permission, disconnected-drive, no-space and space-query failures block preparation. Below 64 MiB a warning is shown; a metadata size estimate is never treated as a reliable fit calculation. The download executor revalidates the destination immediately before publishing, and a write error fails the task without publishing a partial file, since available space and permissions can change.
 
-`destinations::validate_destination` and `ValidatedDestination::reserve_output` centralize backend preparation. Names use a sanitized title plus media ID and an ASCII alphanumeric extension. Windows device names, invalid characters, controls, trailing dots/spaces, empty names, separators and traversal are handled. Unicode is preserved without splitting characters; names are bounded in both UTF-8 bytes and UTF-16 units. File creation uses `create_new`, with ` (1)`, ` (2)`, etc. on collisions (up to 10,000 candidates), so existing files, directories, links and simultaneous requests cannot silently overwrite each other. The executor must write through the reserved file handle, never reopen its path with truncation or pass untrusted titles as yt-dlp output templates. The reservation API creates an empty file; the future executor owns cancellation/error cleanup. It is deliberately not exposed through IPC and is not called merely by choosing a folder. Downloads remain outside this issue's scope.
+`destinations::validate_destination` and `ValidatedDestination::reserve_output` centralize backend preparation. Names use a sanitized title plus media ID and an ASCII alphanumeric extension. Windows device names, invalid characters, controls, trailing dots/spaces, empty names, separators and traversal are handled. Unicode is preserved without splitting characters; names are bounded in both UTF-8 bytes and UTF-16 units. File creation uses `create_new`, with ` (1)`, ` (2)`, etc. on collisions (up to 10,000 candidates), so existing files, directories, links and simultaneous requests cannot silently overwrite each other. The download executor publishes through same-volume hard links named by `output_name`, never replacing an existing entry. On filesystems without hard links it falls back to `reserve_output`, writes through the reserved handle and removes only the file it created if the copy fails. Untrusted titles are never passed as yt-dlp output templates. Neither API is exposed through IPC or called merely by choosing a folder.
 
 Offline Rust tests cover missing/invalid destinations, injected permission/space failures, preference restart/reset/failure, Unicode/space paths, very long and malicious titles, reserved names, hard links, case collisions on Windows and concurrent reservations. The registered destination commands are also exercised through Tauri IPC with an isolated app-config directory: a new app restores the preference, web-provided paths cannot change it, concurrent mutations are rejected, and missing/corrupt preferences return typed errors. Svelte/browser tests cover native-selection IPC, cancellation, unavailable-folder recovery, escaped path display, busy controls and idle behavior. For a native smoke check, open Settings, choose a temporary folder containing spaces and Unicode, cancel a second dialog, restart the app to verify persistence, then remove that temporary folder and check again; finally use Downloads. See [SECURITY.md](SECURITY.md) for the local-filesystem trust boundary.
 
@@ -343,7 +345,7 @@ Contributions and bug reports are welcome through [GitHub Issues](https://github
 
 ## License
 
-The package manifest currently declares **MIT**, but verify that a corresponding license file is present before treating the repository as formally licensed for redistribution. The licenses of yt-dlp, FFmpeg, and any bundled third-party components must also be respected.
+Media Downloader is released under the [MIT License](LICENSE). yt-dlp, FFmpeg, Deno, Node and any future bundled component keep their own licenses, which must be reviewed before they are redistributed with the app.
 
 ## Inspiration
 
