@@ -9,6 +9,11 @@ impl Temp {
             NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&path).unwrap();
+        // CI temp dirs can use 8.3 short names (RUNNER~1); the app reports
+        // canonical long paths, so tests must start from the same form.
+        let path = display_path(&fs::canonicalize(&path).unwrap())
+            .map(PathBuf::from)
+            .unwrap();
         Self(path)
     }
     fn paths(&self) -> DestinationPaths {
