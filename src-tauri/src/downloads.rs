@@ -15,6 +15,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use tokio::sync::watch;
 
 mod stream;
 #[cfg(test)]
@@ -35,11 +36,33 @@ pub(crate) enum Phase {
     PostProcessing,
     Completed,
     Failed,
+    Cancelled,
 }
 impl Phase {
     fn terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Failed)
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
     }
+}
+
+/// Latest transfer snapshot. Values come from yt-dlp and are never invented:
+/// an unknown total stays `None`, so no percentage can be derived from it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Progress {
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub total_is_estimate: bool,
+    pub speed_bytes_per_second: Option<u64>,
+    pub eta_seconds: Option<u64>,
+    /// 1-based index of the source stream being transferred, when known.
+    pub stream: Option<u32>,
+    pub streams: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Event {
+    Phase(Phase),
+    Progress(Progress),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -57,6 +80,7 @@ pub(crate) enum ErrorCode {
     OutputLimit,
     InvalidOutput,
     WriteFailed,
+    Cancelled,
 }
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct DownloadError {
@@ -78,6 +102,7 @@ impl DownloadError {
             ErrorCode::OutputLimit => "The tool produced excessive output. Update yt-dlp and try a single media URL.",
             ErrorCode::InvalidOutput => "The tool did not produce one valid completed output matching the selected container.",
             ErrorCode::WriteFailed => "Could not publish the completed file. Check destination permissions and disk space, then retry.",
+            ErrorCode::Cancelled => "The download was cancelled. No file was published.",
         };
         Self { code, message }
     }
@@ -90,12 +115,20 @@ pub(crate) struct DownloadStatus {
     pub profile: DownloadProfile,
     pub output_path: Option<String>,
     pub error: Option<DownloadError>,
+    pub progress: Option<Progress>,
+    /// Set once publication starts: from then on the task can only complete
+    /// or fail, so cancellation can never race a file being published.
+    #[serde(skip)]
+    publishing: bool,
 }
+
+type CancelSignal = (String, watch::Sender<bool>);
 
 #[derive(Default)]
 pub(crate) struct DownloadManager {
     status: Arc<Mutex<Option<DownloadStatus>>>,
     worker: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    cancel: Mutex<Option<CancelSignal>>,
 }
 impl Drop for DownloadManager {
     fn drop(&mut self) {
@@ -129,6 +162,8 @@ impl DownloadManager {
             profile,
             output_path: None,
             error: None,
+            progress: None,
+            publishing: false,
         };
         *current = Some(status.clone());
         Ok(status)
@@ -141,6 +176,125 @@ impl DownloadManager {
             .filter(|status| status.id == id)
             .cloned()
             .ok_or_else(|| DownloadError::new(ErrorCode::NotFound))
+    }
+    /// Idempotent: an active task becomes `cancelled` at once and its worker is
+    /// signalled; a terminal or publishing task is returned unchanged.
+    fn cancel(&self, id: &str) -> Result<DownloadStatus, DownloadError> {
+        let status = {
+            let mut current = self
+                .status
+                .lock()
+                .map_err(|_| DownloadError::new(ErrorCode::ProcessFailed))?;
+            let status = current
+                .as_mut()
+                .filter(|status| status.id == id)
+                .ok_or_else(|| DownloadError::new(ErrorCode::NotFound))?;
+            if !status.phase.terminal() && !status.publishing {
+                status.phase = Phase::Cancelled;
+                status.progress = None;
+            }
+            status.clone()
+        };
+        if status.phase == Phase::Cancelled {
+            if let Ok(signal) = self.cancel.lock() {
+                if let Some((owner, sender)) = signal.as_ref() {
+                    if owner == id {
+                        let _ = sender.send(true);
+                    }
+                }
+            }
+        }
+        Ok(status)
+    }
+}
+/// Records the latest progress of a running transfer. Snapshots replace each
+/// other, so memory stays constant however long the download is.
+fn record(state: &Mutex<Option<DownloadStatus>>, id: &str, event: Event) {
+    match event {
+        Event::Phase(phase) => update(state, id, phase, None),
+        Event::Progress(progress) => {
+            if let Ok(mut current) = state.lock() {
+                if let Some(status) = current
+                    .as_mut()
+                    .filter(|status| status.id == id && status.phase == Phase::Downloading)
+                {
+                    status.progress = Some(progress);
+                }
+            }
+        }
+    }
+}
+/// Pushes status snapshots to the window that started the task. Phase changes
+/// and the terminal state are always sent; progress is throttled to about four
+/// updates per second. Sends never block the download.
+struct Notifier<S> {
+    state: Arc<Mutex<Option<DownloadStatus>>>,
+    id: String,
+    send: S,
+    last: Mutex<Option<(Phase, std::time::Instant)>>,
+}
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+impl<S: Fn(DownloadStatus)> Notifier<S> {
+    fn event(&self, event: Event) {
+        record(&self.state, &self.id, event);
+        self.emit(false);
+    }
+    fn emit(&self, always: bool) {
+        let Some(status) = self.state.lock().ok().and_then(|current| {
+            current
+                .as_ref()
+                .filter(|status| status.id == self.id)
+                .cloned()
+        }) else {
+            return;
+        };
+        let Ok(mut last) = self.last.lock() else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        let due = match *last {
+            None => true,
+            Some((phase, at)) => {
+                phase != status.phase || now.duration_since(at) >= PROGRESS_INTERVAL
+            }
+        };
+        if always || due {
+            *last = Some((status.phase, now));
+            drop(last);
+            (self.send)(status);
+        }
+    }
+}
+/// Claims the task for publication unless it was cancelled first.
+fn commit(state: &Mutex<Option<DownloadStatus>>, id: &str) -> bool {
+    let Ok(mut current) = state.lock() else {
+        return false;
+    };
+    match current
+        .as_mut()
+        .filter(|status| status.id == id && !status.phase.terminal())
+    {
+        Some(status) => {
+            status.publishing = true;
+            true
+        }
+        None => false,
+    }
+}
+async fn cancelled(cancel: &mut watch::Receiver<bool>) {
+    // A dropped sender is not a cancellation request.
+    if cancel.wait_for(|flag| *flag).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+async fn cancellable<T>(
+    cancel: &mut watch::Receiver<bool>,
+    work: impl std::future::Future<Output = T>,
+) -> Result<T, DownloadError> {
+    tokio::select! {
+        biased;
+        _ = cancelled(cancel) => Err(DownloadError::new(ErrorCode::Cancelled)),
+        value = work => Ok(value),
     }
 }
 fn update(
@@ -159,6 +313,10 @@ fn update(
             if !(status.phase == Phase::PostProcessing && phase == Phase::Downloading) {
                 status.phase = phase;
             }
+            if status.phase != Phase::Downloading {
+                // FFmpeg processing has no reliable progress: show it as indeterminate.
+                status.progress = None;
+            }
             if let Some(outcome) = outcome {
                 match outcome {
                     Ok(path) => status.output_path = Some(path),
@@ -173,6 +331,7 @@ fn update(
 pub(crate) async fn create_download<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     mut request: CreateRequest,
+    on_event: tauri::ipc::Channel<DownloadStatus>,
     downloads: tauri::State<'_, DownloadManager>,
     destination: tauri::State<'_, Arc<DestinationManager>>,
 ) -> Result<DownloadStatus, DownloadError> {
@@ -189,24 +348,46 @@ pub(crate) async fn create_download<R: tauri::Runtime>(
     let state = downloads.status.clone();
     let id = status.id.clone();
     let destination = destination.inner().clone();
+    let (sender, mut cancel) = watch::channel(false);
+    *downloads
+        .cancel
+        .lock()
+        .map_err(|_| DownloadError::new(ErrorCode::ProcessFailed))? = Some((id.clone(), sender));
+    let notifier = Notifier {
+        state,
+        id,
+        send: move |status| {
+            // The window may be gone or reloaded; the task must go on regardless.
+            let _ = on_event.send(status);
+        },
+        last: Mutex::new(None),
+    };
     let worker = tauri::async_runtime::spawn(async move {
+        let (state, id) = (&notifier.state, &notifier.id);
         let outcome = async {
-            let root = destination
-                .for_download(&app)
-                .await
+            // Preparation only runs bounded child processes with kill_on_drop:
+            // abandoning them on cancellation leaves nothing behind.
+            let root = cancellable(&mut cancel, destination.for_download(&app))
+                .await?
                 .map_err(|_| DownloadError::new(ErrorCode::DestinationUnavailable))?;
             drop(app);
             let resolver = LocalExecutables::from_environment();
             let runner = TokioProcessRunner;
-            let media = YtDlpExtractor::new(&runner, &resolver)
-                .extract(&request.url)
-                .await
-                .map_err(|_| DownloadError::new(ErrorCode::AnalysisFailed))?;
-            let support = ProcessingSupport::detect(&runner, &resolver).await;
+            let media = cancellable(
+                &mut cancel,
+                YtDlpExtractor::new(&runner, &resolver).extract(&request.url),
+            )
+            .await?
+            .map_err(|_| DownloadError::new(ErrorCode::AnalysisFailed))?;
+            let support =
+                cancellable(&mut cancel, ProcessingSupport::detect(&runner, &resolver)).await?;
             let intent = execution_intent(&media, request.profile, &support)?;
-            let runtime = crate::js_runtime::select_runtime(&runner, &resolver)
-                .await
-                .map_err(|_| DownloadError::new(ErrorCode::UnavailableTools))?;
+            let runtime = cancellable(
+                &mut cancel,
+                crate::js_runtime::select_runtime(&runner, &resolver),
+            )
+            .await?
+            .map_err(|_| DownloadError::new(ErrorCode::UnavailableTools))?;
             let program = resolver
                 .resolve(Tool::YtDlp)
                 .map_err(|_| DownloadError::new(ErrorCode::UnavailableTools))?;
@@ -219,7 +400,9 @@ pub(crate) async fn create_download<R: tauri::Runtime>(
                 program,
                 runtime.argument,
                 ffmpeg,
-                |phase| update(&state, &id, phase, None),
+                cancel,
+                |event| notifier.event(event),
+                || commit(state, id),
             )
             .await
         }
@@ -229,10 +412,20 @@ pub(crate) async fn create_download<R: tauri::Runtime>(
         } else {
             Phase::Failed
         };
-        update(&state, &id, phase, Some(outcome));
+        // A cancelled task is already terminal, so this cannot overwrite it.
+        update(state, id, phase, Some(outcome));
+        notifier.emit(true);
     });
     *worker_slot = Some(worker);
     Ok(status)
+}
+
+#[tauri::command]
+pub(crate) fn cancel_download(
+    download_id: String,
+    downloads: tauri::State<'_, DownloadManager>,
+) -> Result<DownloadStatus, DownloadError> {
+    downloads.cancel(&download_id)
 }
 
 #[tauri::command]
@@ -336,7 +529,16 @@ impl Staging {
 }
 impl Drop for Staging {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        // After a cancellation, a terminated FFmpeg may release its file
+        // handles slightly later on Windows: retry briefly. Only this
+        // exclusively created staging directory is ever removed.
+        for _ in 0..20 {
+            match fs::remove_dir_all(&self.0) {
+                Ok(()) => return,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
     }
 }
 
@@ -381,9 +583,11 @@ fn arguments(
         "--quiet",
         "--progress",
         "--progress-delta",
-        "1",
+        "0.25",
         "--progress-template",
-        "download:__MD_DOWNLOAD__",
+        // Machine-readable fields only: never the URL, title or file name.
+        // Field order must match `stream::progress`; the free-form format ID is last.
+        "download:__MD_DOWNLOAD__%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(info.format_id)s",
         "--progress-template",
         "postprocess:__MD_PROCESS__",
         "--print",
@@ -427,7 +631,9 @@ async fn execute(
     program: PathBuf,
     runtime: Option<String>,
     ffmpeg: Option<PathBuf>,
-    phase: impl Fn(Phase) + Sync,
+    mut cancel: watch::Receiver<bool>,
+    events: impl Fn(Event) + Sync,
+    commit: impl Fn() -> bool,
 ) -> Result<String, DownloadError> {
     let source_extension = media
         .formats
@@ -436,23 +642,32 @@ async fn execute(
         .and_then(|format| format.extension.as_deref())
         .ok_or_else(|| DownloadError::new(ErrorCode::InvalidSelection))?;
     let args = arguments(&intent, source_extension, url, runtime, ffmpeg.as_deref())?;
+    if *cancel.borrow_and_update() {
+        return Err(DownloadError::new(ErrorCode::Cancelled));
+    }
     let (stage, root) = tauri::async_runtime::spawn_blocking(move || {
         Staging::new(&root).map(|stage| (stage, root))
     })
     .await
     .map_err(|_| DownloadError::new(ErrorCode::WriteFailed))??;
-    phase(Phase::Downloading);
+    events(Event::Phase(Phase::Downloading));
     let reported = stream::run(
         stream::Request {
             program,
             args,
             directory: stage.0.clone(),
             deadline: Duration::from_secs(2 * 60 * 60),
+            format_ids: intent.alternatives[0].format_ids.clone(),
+            cancel,
         },
-        &phase,
+        &events,
     )
     .await?;
-    phase(Phase::PostProcessing);
+    // Past this point the file is published atomically or not at all.
+    if !commit() {
+        return Err(DownloadError::new(ErrorCode::Cancelled));
+    }
+    events(Event::Phase(Phase::PostProcessing));
     tauri::async_runtime::spawn_blocking(move || publish(root, media, intent, stage, reported))
         .await
         .map_err(|_| DownloadError::new(ErrorCode::WriteFailed))?

@@ -137,6 +137,19 @@ export const fr: Record<MessageKey, string> = {
   "download.phase.post_processing": "Traitement de la sortie",
   "download.phase.completed": "Téléchargement terminé",
   "download.phase.failed": "Échec du téléchargement",
+  "download.phase.cancelled": "Téléchargement annulé",
+  "download.cancelled":
+    "Le téléchargement a été arrêté. Aucun fichier n’a été publié et les fichiers existants n’ont pas été modifiés.",
+  "download.cancel": "Annuler le téléchargement",
+  "download.cancelling": "Annulation…",
+  "download.progress.label": "Progression du téléchargement",
+  "download.progress.waiting": "En attente des données de transfert…",
+  "download.progress.ofTotal": "{done} sur {total} ({percent})",
+  "download.progress.ofEstimate": "{done} sur environ {total}",
+  "download.progress.unknownTotal": "{done} reçus, taille totale inconnue",
+  "download.progress.speed": "{value}/s",
+  "download.progress.eta": "environ {value} restantes",
+  "download.progress.stream": "Flux {current} sur {total}",
   "download.preparing":
     "Nouvelle vérification du média, de la sortie choisie et de la destination.",
   "download.postProcessing":
@@ -149,6 +162,8 @@ export const fr: Record<MessageKey, string> = {
   "download.openSettings": "Ouvrir les paramètres",
   "download.error.refresh":
     "Impossible d’actualiser l’état du téléchargement. Vérifiez la connexion à l’application de bureau et réessayez.",
+  "download.error.cancel":
+    "Impossible d’annuler le téléchargement. Vérifiez son état et réessayez.",
   "download.error.start":
     "Impossible de lancer le téléchargement. Vérifiez la sortie choisie, la destination et les outils dans les paramètres, puis réessayez.",
 
@@ -301,6 +316,8 @@ export const frBackend: Record<string, string> = {
     "L’outil n’a pas produit un seul fichier valide correspondant au conteneur choisi.",
   "download.write_failed":
     "Impossible de publier le fichier terminé. Vérifiez les permissions de la destination et l’espace disque, puis réessayez.",
+  "download.cancelled":
+    "Le téléchargement a été annulé. Aucun fichier n’a été publié.",
 
   "destination.missing":
     "Le dossier de destination n’existe plus. Choisissez un autre dossier ou restaurez-le, puis vérifiez à nouveau.",

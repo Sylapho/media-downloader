@@ -10,6 +10,21 @@ fn main() {
             process::Command::new(env::current_exe().unwrap()).arg("timeout").spawn().unwrap();
             thread::sleep(Duration::from_secs(3)); return;
         }
+        "slow" => {
+            // Long transfer with an FFmpeg-like descendant, for cancellation.
+            fs::write("payload.mp4.part", b"partial").unwrap();
+            process::Command::new(env::current_exe().unwrap()).arg("timeout").current_dir("..").spawn().unwrap();
+            println!("__MD_DOWNLOAD__7|NA|NA|NA|NA|mp4"); io::stdout().flush().unwrap();
+            thread::sleep(Duration::from_secs(3));
+            fs::write("../survived-parent", "survived").unwrap();
+            return;
+        }
+        "progress" => {
+            for line in ["__MD_DOWNLOAD__0|100|NA|NA|NA|mp4", "__MD_DOWNLOAD__garbage", "__MD_DOWNLOAD__50|100|NA|25.5|2|mp4", "__MD_DOWNLOAD__100|100|NA|NA|0|mp4"] {
+                println!("{line}"); io::stdout().flush().unwrap();
+            }
+            fs::write("payload.mp4", b"complete fixture bytes").unwrap();
+        }
         "empty" => { fs::write("payload.mp4", []).unwrap(); }
         "missing" => {}
         _ => { fs::write("payload.mp4", b"complete fixture bytes").unwrap(); }

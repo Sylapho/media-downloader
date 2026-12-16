@@ -138,6 +138,19 @@ export const en = {
   "download.phase.post_processing": "Processing output",
   "download.phase.completed": "Download completed",
   "download.phase.failed": "Download failed",
+  "download.phase.cancelled": "Download cancelled",
+  "download.cancelled":
+    "The download was stopped. No file was published and existing files were left untouched.",
+  "download.cancel": "Cancel download",
+  "download.cancelling": "Cancelling…",
+  "download.progress.label": "Download progress",
+  "download.progress.waiting": "Waiting for transfer data…",
+  "download.progress.ofTotal": "{done} of {total} ({percent})",
+  "download.progress.ofEstimate": "{done} of about {total}",
+  "download.progress.unknownTotal": "{done} received, total size unknown",
+  "download.progress.speed": "{value}/s",
+  "download.progress.eta": "about {value} left",
+  "download.progress.stream": "Stream {current} of {total}",
   "download.preparing":
     "Rechecking the media, output choice and saved destination.",
   "download.postProcessing":
@@ -150,6 +163,8 @@ export const en = {
   "download.openSettings": "Open settings",
   "download.error.refresh":
     "Could not refresh the download status. Check the desktop connection and try again.",
+  "download.error.cancel":
+    "Could not cancel the download. Check its status and try again.",
   "download.error.start":
     "Could not start the download. Check the media selection, destination and tools in Settings, then try again.",
 

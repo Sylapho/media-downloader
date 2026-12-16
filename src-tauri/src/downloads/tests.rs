@@ -36,6 +36,12 @@ fn intent(media: &MediaInfo) -> DownloadIntent {
     )
     .unwrap()
 }
+/// A cancellation receiver that never fires.
+fn idle() -> watch::Receiver<bool> {
+    let (sender, receiver) = watch::channel(false);
+    std::mem::forget(sender);
+    receiver
+}
 fn tool() -> &'static Path {
     static TOOL: OnceLock<PathBuf> = OnceLock::new();
     TOOL.get_or_init(|| {
@@ -136,6 +142,14 @@ fn requests_and_arguments_cannot_supply_paths_selectors_shells_or_secrets() {
     assert!(!args
         .iter()
         .any(|arg| arg == "--exec" || arg.contains(&media.id)));
+    // The progress template and its parser agree on field order.
+    let template = args
+        .iter()
+        .find_map(|arg| arg.strip_prefix("download:__MD_DOWNLOAD__"))
+        .unwrap();
+    assert!(template.starts_with("%(progress.downloaded_bytes)s|"));
+    assert!(template.ends_with("|%(info.format_id)s"));
+    assert!(!template.contains("url") && !template.contains("title"));
     assert!(arguments(
         &intent(&media),
         "../evil",
@@ -163,7 +177,13 @@ async fn streaming_success_preserves_existing_files_and_cleans_staging() {
         tool().to_owned(),
         None,
         None,
-        |phase| phases.lock().unwrap().push(phase),
+        idle(),
+        |event| {
+            if let Event::Phase(phase) = event {
+                phases.lock().unwrap().push(phase)
+            }
+        },
+        || true,
     )
     .await
     .unwrap();
@@ -198,7 +218,9 @@ async fn failures_empty_missing_wrong_outputs_and_late_failure_never_publish() {
             tool().to_owned(),
             None,
             None,
+            idle(),
             |_| {},
+            || true,
         )
         .await
         .unwrap_err();
@@ -218,6 +240,8 @@ async fn timeout_kills_yt_dlp_and_its_descendant() {
             args: vec!["descendant".into()],
             directory: temp.0.clone(),
             deadline: Duration::from_millis(700),
+            format_ids: Vec::new(),
+            cancel: idle(),
         },
         |_| {},
     )
@@ -379,7 +403,10 @@ fn await_status(
         )
         .unwrap();
         assert_eq!(status["id"], id);
-        if matches!(status["phase"].as_str(), Some("completed" | "failed")) {
+        if matches!(
+            status["phase"].as_str(),
+            Some("completed" | "failed" | "cancelled")
+        ) {
             return status;
         }
         assert!(
@@ -404,11 +431,11 @@ fn registered_download_commands_validate_requests_and_report_a_failed_rust_task(
     let error = ipc(
         &window,
         "create_download",
-        serde_json::json!({"request":{"url":"file:///private", "profile":"best_video"}}),
+        serde_json::json!({"request":{"url":"file:///private", "profile":"best_video"},"onEvent":"__CHANNEL__:1"}),
     )
     .unwrap_err();
     assert_eq!(error["code"], "invalid_url");
-    let error = ipc(&window, "create_download", serde_json::json!({"request":{"url":"https://example.org/media", "profile":"best_video", "flags":["--exec=calc"], "path":temp.0}})).unwrap_err();
+    let error = ipc(&window, "create_download", serde_json::json!({"request":{"url":"https://example.org/media", "profile":"best_video", "flags":["--exec=calc"], "path":temp.0},"onEvent":"__CHANNEL__:1"})).unwrap_err();
     assert!(
         error.is_string(),
         "unknown request properties are rejected by typed deserialization"
@@ -416,7 +443,7 @@ fn registered_download_commands_validate_requests_and_report_a_failed_rust_task(
     let created = ipc(
         &window,
         "create_download",
-        serde_json::json!({"request":{"url":"https://example.org/media", "profile":"best_video"}}),
+        serde_json::json!({"request":{"url":"https://example.org/media", "profile":"best_video"},"onEvent":"__CHANNEL__:1"}),
     )
     .unwrap();
     assert_eq!(created["phase"], "preparing");
@@ -430,6 +457,23 @@ fn registered_download_commands_validate_requests_and_report_a_failed_rust_task(
     let error = ipc(
         &window,
         "get_download_status",
+        serde_json::json!({"downloadId":"unknown"}),
+    )
+    .unwrap_err();
+    assert_eq!(error["code"], "not_found");
+    // Cancelling an already-terminal task reports it unchanged, repeatedly.
+    for _ in 0..2 {
+        let status = ipc(
+            &window,
+            "cancel_download",
+            serde_json::json!({"downloadId":id}),
+        )
+        .unwrap();
+        assert_eq!(status["phase"], "failed");
+    }
+    let error = ipc(
+        &window,
+        "cancel_download",
         serde_json::json!({"downloadId":"unknown"}),
     )
     .unwrap_err();
@@ -463,7 +507,7 @@ fn authorized_public_download_ipc_integration() {
     let created = ipc(
         &window,
         "create_download",
-        serde_json::json!({"request":{"url":url,"profile":"source_audio"}}),
+        serde_json::json!({"request":{"url":url,"profile":"source_audio"},"onEvent":"__CHANNEL__:1"}),
     )
     .unwrap();
     let id = created["id"].as_str().unwrap();
@@ -534,6 +578,7 @@ async fn real_offline_http_download_and_ffmpeg_merge() {
         }
         let ffmpeg = processing_path(&intent, &resolver).unwrap();
         let phases = Mutex::new(Vec::new());
+        let progress = Mutex::new(Vec::new());
         let path = execute(
             destinations::validate_destination(&chosen).unwrap(),
             media,
@@ -542,10 +587,25 @@ async fn real_offline_http_download_and_ffmpeg_merge() {
             resolver.resolve(Tool::YtDlp).unwrap(),
             None,
             ffmpeg,
-            |phase| phases.lock().unwrap().push(phase),
+            idle(),
+            |event| match event {
+                Event::Phase(phase) => phases.lock().unwrap().push(phase),
+                Event::Progress(value) => progress.lock().unwrap().push(value),
+            },
+            || true,
         )
         .await
         .unwrap();
+        // The real yt-dlp progress template is parsed into byte counts.
+        assert!(
+            progress
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|value| value.downloaded_bytes > 0 && value.stream.is_some()),
+            "{:?}",
+            progress.lock().unwrap()
+        );
         assert_eq!(Path::new(&path).extension().unwrap(), expected.as_str());
         assert_eq!(
             Path::new(&path).parent().unwrap().canonicalize().unwrap(),
@@ -629,10 +689,361 @@ async fn real_offline_http_download_and_ffmpeg_merge() {
         resolver.resolve(Tool::YtDlp).unwrap(),
         None,
         None,
+        idle(),
         |_| {},
+        || true,
     )
     .await
     .unwrap_err();
     assert_eq!(error.code, ErrorCode::ProcessFailed);
     assert_eq!(fs::read_dir(chosen).unwrap().count(), 4);
+}
+
+#[test]
+fn progress_parsing_never_invents_totals_and_tolerates_malformed_fields() {
+    let ids = vec!["137".to_owned(), "140".to_owned()];
+    let full = stream::progress(b"512|1024|NA|256.4|2.6|140", &ids).unwrap();
+    assert_eq!(
+        full,
+        Progress {
+            downloaded_bytes: 512,
+            total_bytes: Some(1024),
+            total_is_estimate: false,
+            speed_bytes_per_second: Some(256),
+            eta_seconds: Some(3),
+            stream: Some(2),
+            streams: 2,
+        }
+    );
+    // Unknown total: no total, so the UI cannot derive a percentage.
+    let unknown = stream::progress(b"512|NA|NA|NA|NA|137", &ids).unwrap();
+    assert_eq!(unknown.total_bytes, None);
+    assert!(!unknown.total_is_estimate);
+    assert_eq!(unknown.stream, Some(1));
+    // Estimates are flagged; the exact total wins when both are present.
+    let estimate = stream::progress(b"10|NA|2000.7|NA|NA|137", &ids).unwrap();
+    assert_eq!(
+        (estimate.total_bytes, estimate.total_is_estimate),
+        (Some(2001), true)
+    );
+    let both = stream::progress(b"10|100|2000|NA|NA|137", &ids).unwrap();
+    assert_eq!(
+        (both.total_bytes, both.total_is_estimate),
+        (Some(100), false)
+    );
+    // Reordered/inconsistent: a total below received bytes is dropped.
+    let inconsistent = stream::progress(b"5000|100|NA|NA|NA|137", &ids).unwrap();
+    assert_eq!(inconsistent.total_bytes, None);
+    // Missing trailing fields and unknown or hostile format IDs.
+    let short = stream::progress(b"42", &ids).unwrap();
+    assert_eq!(
+        (short.downloaded_bytes, short.total_bytes, short.stream),
+        (42, None, None)
+    );
+    let piped = stream::progress(b"1|NA|NA|NA|NA|137|140", &ids).unwrap();
+    assert_eq!(piped.stream, None);
+    // Malformed: no downloaded count means no progress at all.
+    for line in [
+        &b""[..],
+        b"NA|100",
+        b"-1|100",
+        b"nan|100",
+        b"inf|100",
+        b"1e300|NA",
+        b"abc|def",
+        b"\xff\xfe",
+    ] {
+        assert_eq!(stream::progress(line, &ids), None, "{line:?}");
+    }
+    // Hostile numbers in optional fields become unknown, not zero or huge.
+    let hostile = stream::progress(b"1|-5|NaN|inf|-3|137", &ids).unwrap();
+    assert_eq!(
+        (
+            hostile.total_bytes,
+            hostile.speed_bytes_per_second,
+            hostile.eta_seconds
+        ),
+        (None, None, None)
+    );
+}
+
+#[tokio::test]
+async fn streamed_progress_reaches_the_owning_task_only_while_downloading() {
+    let temp = Temp::new();
+    let events = Mutex::new(Vec::new());
+    execute(
+        temp.destination(),
+        fixture_media(),
+        intent(&fixture_media()),
+        "progress".into(),
+        tool().to_owned(),
+        None,
+        None,
+        idle(),
+        |event| events.lock().unwrap().push(event),
+        || true,
+    )
+    .await
+    .unwrap();
+    let events = events.into_inner().unwrap();
+    let progress: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Progress(value) => Some(value.downloaded_bytes),
+            Event::Phase(_) => None,
+        })
+        .collect();
+    assert_eq!(progress, [0, 50, 100], "malformed line skipped, order kept");
+    assert_eq!(
+        events.last(),
+        Some(&Event::Phase(Phase::PostProcessing)),
+        "publication follows the transfer"
+    );
+
+    let manager = DownloadManager::default();
+    let task = manager.begin(DownloadProfile::BestVideo).unwrap();
+    let sample = stream::progress(b"1|2|NA|NA|NA|mp4", &[]).unwrap();
+    // Progress before the transfer starts, or for another task, is ignored.
+    record(&manager.status, &task.id, Event::Progress(sample.clone()));
+    assert!(manager.query(&task.id).unwrap().progress.is_none());
+    record(&manager.status, &task.id, Event::Phase(Phase::Downloading));
+    record(&manager.status, "old-task", Event::Progress(sample.clone()));
+    assert!(manager.query(&task.id).unwrap().progress.is_none());
+    record(&manager.status, &task.id, Event::Progress(sample.clone()));
+    assert_eq!(
+        manager.query(&task.id).unwrap().progress,
+        Some(sample.clone())
+    );
+    // FFmpeg processing is indeterminate: progress is cleared, and late
+    // download progress can neither regress the phase nor reappear.
+    record(
+        &manager.status,
+        &task.id,
+        Event::Phase(Phase::PostProcessing),
+    );
+    record(&manager.status, &task.id, Event::Phase(Phase::Downloading));
+    record(&manager.status, &task.id, Event::Progress(sample));
+    let status = manager.query(&task.id).unwrap();
+    assert_eq!(status.phase, Phase::PostProcessing);
+    assert!(status.progress.is_none());
+}
+
+#[test]
+fn notifications_are_throttled_but_phase_changes_and_terminal_states_are_sent() {
+    let manager = DownloadManager::default();
+    let task = manager.begin(DownloadProfile::BestVideo).unwrap();
+    let sent = Mutex::new(Vec::new());
+    let notifier = Notifier {
+        state: manager.status.clone(),
+        id: task.id.clone(),
+        send: |status: DownloadStatus| sent.lock().unwrap().push(status),
+        last: Mutex::new(None),
+    };
+    notifier.event(Event::Phase(Phase::Downloading));
+    for downloaded in 0..1000 {
+        let line = format!("{downloaded}|1000|NA|NA|NA|mp4");
+        notifier.event(Event::Progress(
+            stream::progress(line.as_bytes(), &[]).unwrap(),
+        ));
+    }
+    // A burst of 1000 progress lines yields one snapshot, not 1000.
+    assert_eq!(sent.lock().unwrap().len(), 1);
+    std::thread::sleep(PROGRESS_INTERVAL);
+    notifier.event(Event::Progress(
+        stream::progress(b"999|1000|NA|NA|NA|mp4", &[]).unwrap(),
+    ));
+    assert_eq!(sent.lock().unwrap().len(), 2);
+    assert_eq!(
+        sent.lock().unwrap()[1]
+            .progress
+            .as_ref()
+            .unwrap()
+            .downloaded_bytes,
+        999
+    );
+    notifier.event(Event::Phase(Phase::PostProcessing));
+    update(
+        &manager.status,
+        &task.id,
+        Phase::Completed,
+        Some(Ok("done".into())),
+    );
+    notifier.emit(true);
+    let phases: Vec<_> = sent.lock().unwrap().iter().map(|s| s.phase).collect();
+    assert_eq!(
+        phases,
+        [
+            Phase::Downloading,
+            Phase::Downloading,
+            Phase::PostProcessing,
+            Phase::Completed
+        ]
+    );
+    // A newer task makes the old notifier silent.
+    manager.begin(DownloadProfile::SourceAudio).unwrap();
+    notifier.emit(true);
+    assert_eq!(sent.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn cancellation_is_idempotent_and_never_overrides_terminal_or_publishing_tasks() {
+    let manager = std::sync::Arc::new(DownloadManager::default());
+    assert_eq!(
+        manager.cancel("unknown").unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    let task = manager.begin(DownloadProfile::BestVideo).unwrap();
+    let (sender, mut receiver) = watch::channel(false);
+    *manager.cancel.lock().unwrap() = Some((task.id.clone(), sender));
+    record(&manager.status, &task.id, Event::Phase(Phase::Downloading));
+    // Many rapid, concurrent cancellations: one consistent terminal state.
+    let threads: Vec<_> = (0..16)
+        .map(|_| {
+            let manager = manager.clone();
+            let id = task.id.clone();
+            std::thread::spawn(move || manager.cancel(&id).unwrap().phase)
+        })
+        .collect();
+    for thread in threads {
+        assert_eq!(thread.join().unwrap(), Phase::Cancelled);
+    }
+    assert!(*receiver.borrow_and_update(), "the worker was signalled");
+    // The worker's late outcome cannot overwrite the cancellation.
+    assert!(!commit(&manager.status, &task.id));
+    update(
+        &manager.status,
+        &task.id,
+        Phase::Completed,
+        Some(Ok("late".into())),
+    );
+    let status = manager.query(&task.id).unwrap();
+    assert_eq!(status.phase, Phase::Cancelled);
+    assert!(status.output_path.is_none() && status.progress.is_none());
+    // Cancelled is terminal: a new download may start.
+    let next = manager.begin(DownloadProfile::SourceAudio).unwrap();
+    assert_eq!(
+        manager.cancel(&task.id).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    // Once publication is claimed, cancel reports the task unchanged.
+    record(&manager.status, &next.id, Event::Phase(Phase::Downloading));
+    assert!(commit(&manager.status, &next.id));
+    assert_eq!(manager.cancel(&next.id).unwrap().phase, Phase::Downloading);
+    update(
+        &manager.status,
+        &next.id,
+        Phase::Completed,
+        Some(Ok("done".into())),
+    );
+    let done = manager.cancel(&next.id).unwrap();
+    assert_eq!(
+        (done.phase, done.output_path.as_deref()),
+        (Phase::Completed, Some("done"))
+    );
+}
+
+#[tokio::test]
+async fn cancelling_a_transfer_kills_the_process_tree_and_keeps_existing_files() {
+    let temp = Temp::new();
+    let media = fixture_media();
+    let existing = temp.0.join(
+        destinations::output_name(media.title.as_deref().unwrap(), &media.id, "mp4", 0).unwrap(),
+    );
+    fs::write(&existing, b"existing file").unwrap();
+    let (sender, receiver) = watch::channel(false);
+    let started = std::time::Instant::now();
+    let committed = std::sync::atomic::AtomicBool::new(false);
+    let (error, ()) = tokio::join!(
+        async {
+            execute(
+                temp.destination(),
+                media,
+                intent(&fixture_media()),
+                "slow".into(),
+                tool().to_owned(),
+                None,
+                None,
+                receiver,
+                |_| {},
+                || {
+                    committed.store(true, std::sync::atomic::Ordering::SeqCst);
+                    true
+                },
+            )
+            .await
+            .unwrap_err()
+        },
+        async {
+            // Wait until the descendant has started, then cancel repeatedly.
+            while !temp.0.join("started").exists() {
+                assert!(started.elapsed() < Duration::from_secs(5));
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            for _ in 0..3 {
+                let _ = sender.send(true);
+            }
+        }
+    );
+    assert_eq!(error.code, ErrorCode::Cancelled);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "cancel is prompt"
+    );
+    assert!(!committed.load(std::sync::atomic::Ordering::SeqCst));
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    assert!(!temp.0.join("survived").exists(), "descendant terminated");
+    assert!(
+        !temp.0.join("survived-parent").exists(),
+        "yt-dlp terminated"
+    );
+    assert_eq!(fs::read(&existing).unwrap(), b"existing file");
+    // Only the pre-existing file and the fixture's marker remain: the staging
+    // directory and its partial file are gone.
+    let mut names: Vec<_> = fs::read_dir(&temp.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names.contains(&"started".to_owned()));
+}
+
+#[tokio::test]
+async fn cancellation_before_the_transfer_or_before_publication_creates_nothing() {
+    let temp = Temp::new();
+    let (sender, receiver) = watch::channel(false);
+    sender.send(true).unwrap();
+    let error = execute(
+        temp.destination(),
+        fixture_media(),
+        intent(&fixture_media()),
+        "ok".into(),
+        tool().to_owned(),
+        None,
+        None,
+        receiver,
+        |_| {},
+        || true,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Cancelled);
+    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
+    // A transfer that finished just as the task was cancelled is not published.
+    let error = execute(
+        temp.destination(),
+        fixture_media(),
+        intent(&fixture_media()),
+        "ok".into(),
+        tool().to_owned(),
+        None,
+        None,
+        idle(),
+        |_| {},
+        || false,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Cancelled);
+    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
 }
