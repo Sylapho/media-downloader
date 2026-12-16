@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import mediaFixture from "../../src-tauri/tests/fixtures/media.normalized.json" with { type: "json" };
+import mediaFixture from "../../src-tauri/tests/fixtures/media-preview.json" with { type: "json" };
 
 async function assertNoHorizontalClipping(page: Page) {
   expect(
@@ -37,33 +37,57 @@ for (const viewport of [
           invoke: async (command: string) =>
             command === "get_media_info"
               ? media
-              : [
-                  {
-                    tool: "yt-dlp",
+              : command === "get_destination"
+                ? {
+                    path: "C:\\Users\\Test\\Téléchargements 日本語 avec espaces",
+                    source: "default",
                     available: true,
-                    version: "2026.08.19",
+                    freeBytes: 1024 ** 3,
+                    warning: null,
                     error: null,
-                  },
-                  {
-                    tool: "ffmpeg",
-                    available: true,
-                    version: "8.0.1-essentials_build-www.gyan.dev",
-                    error: null,
-                  },
-                  {
-                    tool: "ffprobe",
-                    available: false,
-                    version: null,
-                    error: {
-                      code: "not_found",
-                      message: "Install ffprobe and check again.",
+                  }
+                : [
+                    {
+                      tool: "yt-dlp",
+                      available: true,
+                      version: "2026.08.19",
+                      error: null,
                     },
-                  },
-                ],
+                    {
+                      tool: "ffmpeg",
+                      available: true,
+                      version: "8.0.1-essentials_build-www.gyan.dev",
+                      error: null,
+                    },
+                    {
+                      tool: "ffprobe",
+                      available: false,
+                      version: null,
+                      error: {
+                        code: "not_found",
+                        message: "Install ffprobe and check again.",
+                      },
+                    },
+                    {
+                      tool: "deno",
+                      available: true,
+                      version: "2.3.0",
+                      error: null,
+                    },
+                    {
+                      tool: "node",
+                      available: false,
+                      version: null,
+                      error: {
+                        code: "not_found",
+                        message: "Install the missing alternative runtime.",
+                      },
+                    },
+                  ],
         },
       });
     }, mediaFixture);
-    await page.route("https://media.example.org/**", (route) =>
+    await page.route("https://i.ytimg.com/**", (route) =>
       route.fulfill({
         contentType: "image/svg+xml",
         body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"><rect width="320" height="180" fill="#23292d"/><path d="m130 55 65 35-65 35Z" fill="#bddfa1"/></svg>',
@@ -152,6 +176,14 @@ test("keyboard reaches navigation and URL input with visible focus and a working
   await expect(
     page.getByRole("button", { name: "Preview media" }),
   ).toBeFocused();
+  await page.keyboard.press("Tab");
+  const selectedOutput = page.getByRole("radio", { name: /Original video/ });
+  await expect(selectedOutput).toBeFocused();
+  expect(
+    await selectedOutput.evaluate(
+      (element) => getComputedStyle(element).outlineWidth,
+    ),
+  ).toBe("2px");
   await page.keyboard.press("Tab");
   await expect(
     page.getByRole("button", { name: "View downloads" }),

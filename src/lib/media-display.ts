@@ -1,4 +1,5 @@
 import type { MediaFormat } from "./media-info";
+import policy from "../../security-policy.json";
 
 export function durationLabel(seconds: number | null): string {
   if (seconds == null || !Number.isFinite(seconds) || seconds < 0)
@@ -55,10 +56,21 @@ export function sizeLabel(format: MediaFormat): string {
 }
 
 export function thumbnailUrl(value: string | null): string | null {
-  if (!value) return null;
+  if (
+    !value ||
+    new TextEncoder().encode(value).length > 4096 ||
+    [...value].some(
+      (character) =>
+        character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
+    ) ||
+    !/^https:\/\/[^/]/i.test(value) ||
+    /\s/.test(value) ||
+    value.includes("\\")
+  )
+    return null;
   try {
     const url = new URL(value);
-    return ["http:", "https:"].includes(url.protocol) &&
+    return policy.thumbnailOrigins.includes(url.origin) &&
       !url.username &&
       !url.password
       ? url.href

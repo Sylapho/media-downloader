@@ -27,8 +27,18 @@ fn main() {
                 "--simulate",
                 "--skip-download",
                 "--no-cache-dir",
+                "--no-js-runtimes",
+                "--no-remote-components",
             ] {
                 assert!(args[..boundary].iter().any(|arg| arg == flag));
+            }
+            if let Some(index) = args.iter().position(|arg| arg == "--js-runtimes") {
+                assert!(index < boundary);
+                let (runtime, path) = args[index + 1].split_once(':').unwrap();
+                assert!(matches!(runtime, "deno" | "node"));
+                assert!(std::path::Path::new(path).is_absolute());
+                assert!(std::path::Path::new(path).is_file());
+                assert!(path.contains("tools with spaces & literal"));
             }
             let fixture = include_str!("media.json").trim().strip_suffix('}').unwrap();
             println!("{fixture},\"padding\":\"{}\"}}", "x".repeat(20 * 1024));
@@ -40,6 +50,14 @@ fn main() {
         "ffmpeg" | "ffprobe" => {
             assert_eq!(args, ["-version"]);
             println!("{name} version 8.0.1-essentials_build");
+        }
+        "deno" => {
+            assert_eq!(args, ["--version"]);
+            println!("deno 2.3.0 (stable, release, x86_64-pc-windows-msvc)\nv8 13.5\ntypescript 5.8");
+        }
+        "node" => {
+            assert_eq!(args, ["--version"]);
+            println!("v22.0.0");
         }
         "failed" => {
             eprintln!("deliberate failure");

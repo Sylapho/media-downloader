@@ -8,8 +8,18 @@
     thumbnailUrl,
   } from "$lib/media-display";
   import Icon from "./Icon.svelte";
+  import OutputChoices from "./OutputChoices.svelte";
+  import type { DownloadProfile } from "$lib/download-profiles";
 
-  let { media }: { media: MediaInfo } = $props();
+  let {
+    media,
+    selectedProfile,
+    onselect,
+  }: {
+    media: MediaInfo;
+    selectedProfile: DownloadProfile | null;
+    onselect: (profile: DownloadProfile) => void;
+  } = $props();
   let imageFailed = $state(false);
   const thumbnail = $derived(thumbnailUrl(media.thumbnail));
 </script>
@@ -58,9 +68,11 @@
     </div>
   </div>
 
+  <OutputChoices choices={media.downloadChoices} {selectedProfile} {onselect} />
   <div class="mt-6 border-t pt-4">
     <h3 class="font-medium">
-      Available source formats <span class="ml-1 text-xs text-muted-foreground"
+      Available source formats
+      <span class="ml-1 text-xs text-muted-foreground"
         >({media.formats.length})</span
       >
     </h3>

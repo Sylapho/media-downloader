@@ -10,6 +10,8 @@ const statuses: DependencyStatus[] = [
   { tool: "yt-dlp", available: true, version: "2026.10.01", error: null },
   { tool: "ffmpeg", available: true, version: "8.0.1", error: null },
   { tool: "ffprobe", available: true, version: "8.0.1", error: null },
+  { tool: "deno", available: true, version: "2.3.0", error: null },
+  { tool: "node", available: true, version: "22.0.0", error: null },
 ];
 
 describe("dependency status", () => {
@@ -26,7 +28,7 @@ describe("dependency status", () => {
     }
     expect(screen.getByText("2026.10.01")).toBeTruthy();
     expect(screen.getAllByText("8.0.1")).toHaveLength(2);
-    expect(screen.getAllByText("Available")).toHaveLength(3);
+    expect(screen.getAllByText("Available")).toHaveLength(5);
     expect(invoke).toHaveBeenCalledExactlyOnceWith("check_dependencies");
   });
 
@@ -76,6 +78,33 @@ describe("dependency status", () => {
     expect(invoke).toHaveBeenCalledTimes(2);
   });
 
+  it("opens setup guides through fixed help topics without navigating the WebView", async () => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([{ ...statuses[0], available: false }])
+      .mockResolvedValue(undefined);
+    render(StatusView);
+    const ytDlp = await screen.findByRole("link", { name: "yt-dlp" });
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+    await fireEvent(ytDlp, event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(invoke).toHaveBeenLastCalledWith("open_help", { topic: "yt_dlp" });
+    await fireEvent.click(screen.getByRole("link", { name: "FFmpeg package" }));
+    expect(invoke).toHaveBeenLastCalledWith("open_help", { topic: "ffmpeg" });
+  });
+
+  it("sanitizes native help failures and preserves the dependency results", async () => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([{ ...statuses[0], available: false }])
+      .mockRejectedValueOnce(new Error("private executable path and secret"));
+    render(StatusView);
+    await fireEvent.click(await screen.findByRole("link", { name: "yt-dlp" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "See the README for installation instructions",
+    );
+    expect(screen.queryByText(/private executable/)).toBeNull();
+    expect(screen.getByRole("table")).toBeTruthy();
+  });
+
   it("shows an explicit empty response and allows a manual recheck", async () => {
     vi.mocked(invoke).mockResolvedValueOnce([]).mockResolvedValueOnce(statuses);
     render(StatusView);
@@ -112,7 +141,60 @@ describe("dependency status", () => {
       statuses.map((status) => ({ ...status, version: "9.0" })),
     );
     await fireEvent.click(button);
-    await waitFor(() => expect(screen.getAllByText("9.0")).toHaveLength(3));
+    await waitFor(() => expect(screen.getAllByText("9.0")).toHaveLength(5));
     expect(screen.queryByText("2026.10.01")).toBeNull();
+  });
+
+  it.each(["deno", "node"])(
+    "accepts a %s-only runtime setup without asking to install the alternative",
+    async (tool) => {
+      const alternative = tool === "deno" ? "node" : "deno";
+      vi.mocked(invoke).mockResolvedValueOnce(
+        statuses.map((status) =>
+          status.tool === alternative
+            ? {
+                ...status,
+                available: false,
+                version: null,
+                error: {
+                  code: "not_found",
+                  message: "Install the missing alternative runtime.",
+                },
+              }
+            : status,
+        ),
+      );
+      render(StatusView);
+      expect(await screen.findByRole("table")).toBeTruthy();
+      expect(screen.getByRole("rowheader", { name: tool })).toBeTruthy();
+      expect(
+        screen.getByText(/An unavailable alternative does not block analysis/),
+      ).toBeTruthy();
+      expect(
+        screen.queryByText("Install the missing alternative runtime."),
+      ).toBeNull();
+    },
+  );
+
+  it("shows explicit invalid runtime configuration even when the alternative is available", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(
+      statuses.map((status) =>
+        status.tool === "node"
+          ? {
+              ...status,
+              available: false,
+              version: null,
+              error: {
+                code: "invalid_configuration",
+                message: "Fix MEDIA_DOWNLOADER_NODE_PATH.",
+              },
+            }
+          : status,
+      ),
+    );
+    render(StatusView);
+    expect(
+      await screen.findByText("Fix MEDIA_DOWNLOADER_NODE_PATH."),
+    ).toBeTruthy();
   });
 });

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-use-default-destination"
+description = "Enables the use_default_destination command without any pre-configured scope."
+commands.allow = ["use_default_destination"]
+
+[[permission]]
+identifier = "deny-use-default-destination"
+description = "Denies the use_default_destination command without any pre-configured scope."
+commands.deny = ["use_default_destination"]

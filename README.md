@@ -3,7 +3,7 @@
 A lightweight, open-source desktop application for downloading and managing media, built with **Tauri 2, Rust, Svelte 5, SvelteKit and TypeScript**.
 
 > [!IMPORTANT]
-> **Early development (v0.1.0).** The desktop shell analyzes public media URLs through Rust and displays metadata and source formats. Settings include local tool checks. Downloads and processing are planned.
+> **Early development (v0.1.0).** Analyze a public media URL, choose an output, and download one item through Rust/yt-dlp. FFmpeg merges or converts streams when required. Settings manage the native destination and local tool checks.
 
 ## Goals
 
@@ -18,17 +18,17 @@ Only download content you are authorized to access, and respect applicable laws 
 
 ## Technology stack
 
-| Layer                      | Technology             |
-| -------------------------- | ---------------------- |
-| Desktop application        | Tauri 2                |
-| Backend                    | Rust                   |
-| Frontend                   | Svelte 5 + SvelteKit 2 |
-| Frontend language          | TypeScript             |
-| Frontend tooling           | Vite + pnpm            |
-| Media extraction           | yt-dlp                 |
-| Media processing (planned) | FFmpeg                 |
-| Asynchronous operations    | Tokio                  |
-| Styling                    | Tailwind CSS 4         |
+| Layer                   | Technology             |
+| ----------------------- | ---------------------- |
+| Desktop application     | Tauri 2                |
+| Backend                 | Rust                   |
+| Frontend                | Svelte 5 + SvelteKit 2 |
+| Frontend language       | TypeScript             |
+| Frontend tooling        | Vite + pnpm            |
+| Media extraction        | yt-dlp                 |
+| Media processing        | FFmpeg                 |
+| Asynchronous operations | Tokio                  |
+| Styling                 | Tailwind CSS 4         |
 
 ## Project status and roadmap
 
@@ -39,8 +39,11 @@ The application shell runs locally; the downloader features are being developed 
 - [ ] [CORE-003: Extract media metadata with yt-dlp](https://github.com/Sylapho/media-downloader/issues/3)
 - [ ] [UI-001: Build the application's main layout](https://github.com/Sylapho/media-downloader/issues/4)
 - [ ] [UI-002: Connect URL input and media preview to Rust extraction](https://github.com/Sylapho/media-downloader/issues/5)
+- [ ] [CORE-004: Support yt-dlp JavaScript runtimes reliably](https://github.com/Sylapho/media-downloader/issues/6)
+- [ ] [SEC-001: Define and enforce extraction and WebView security boundaries](https://github.com/Sylapho/media-downloader/issues/7)
+- [ ] [DOWNLOAD-001: Define download profiles and safe format selection](https://github.com/Sylapho/media-downloader/issues/8)
 
-Later milestones include individual downloads, format selection, live progress, cancellation, download queues, history, packaging of external tools, and native installers. See [GitHub Issues](https://github.com/Sylapho/media-downloader/issues) for progress.
+Later milestones include detailed progress, cancellation controls, download queues, history, packaging of external tools, and native installers. See [GitHub Issues](https://github.com/Sylapho/media-downloader/issues) for progress.
 
 ## Development
 
@@ -69,6 +72,8 @@ To override `PATH` lookup, set any of these environment variables to the **absol
 | `MEDIA_DOWNLOADER_YT_DLP_PATH`  | yt-dlp  |
 | `MEDIA_DOWNLOADER_FFMPEG_PATH`  | ffmpeg  |
 | `MEDIA_DOWNLOADER_FFPROBE_PATH` | ffprobe |
+| `MEDIA_DOWNLOADER_DENO_PATH`    | Deno    |
+| `MEDIA_DOWNLOADER_NODE_PATH`    | Node    |
 
 Example in PowerShell, before `pnpm tauri dev`:
 
@@ -96,15 +101,77 @@ console.log(info.title, info.duration, info.formats);
 
 In **New media**, paste a public URL and click **Preview media** or press Enter. The shell invokes this command and displays title, uploader, duration, thumbnail and source formats. It never starts a download from the preview.
 
-`MediaInfo` contains `id`, `title`, `duration`, `thumbnail`, `uploader` and `formats`. Serialized fields use camelCase in both Rust and TypeScript. Optional/unknown metadata is `null`; `formats` is always an array. Each format contains `formatId`, `extension`, `formatNote`, codecs, `hasAudio`/`hasVideo`, dimensions, frame rate, bitrates, sample rate and exact/estimated file sizes. Duration is in seconds, bitrates in kbps, sample rate in Hz and sizes in bytes. A codec explicitly marked absent produces `hasAudio` or `hasVideo: false`; missing codec information produces `null`. Storyboards, known DRM formats and duplicate IDs are omitted. Raw stream URLs, headers and cookies are not returned.
+`get_media_info` returns metadata (`id`, `title`, `duration`, `thumbnail`, `uploader`, `isLive`, `hasDrm`, `formats`) plus Rust-generated `downloadChoices`. Serialized fields use camelCase in both Rust and TypeScript. Optional/unknown metadata is `null`; `formats` is always an array. Each format contains `formatId`, `extension`, `formatNote`, codecs, `hasAudio`/`hasVideo`, dimensions, frame rate, bitrates, sample rate and exact/estimated file sizes. Duration is in seconds, bitrates in kbps, sample rate in Hz and sizes in bytes. A codec explicitly marked absent produces `hasAudio` or `hasVideo: false`; missing codec information produces `null`. Storyboards and known live/DRM formats are omitted. Repeated IDs appear once in the source table but are excluded from output selection because they cannot identify a unique stream. Raw stream URLs, headers and cookies are not returned.
 
-Input must be one HTTP(S) URL of at most 4,096 bytes, without credentials, control characters or literal local/private addresses. This initial URL screening does not control yt-dlp's subsequent DNS resolution or redirects. Executable paths and arguments cannot be supplied through IPC.
+Input must be one HTTP(S) URL of at most 4,096 bytes, without credentials, control characters, local/internal hostnames or nonpublic numeric addresses. Rust checks the initial hostname's DNS answers before starting tools and rejects any nonpublic address, including mixed answers. This check does not pin DNS into yt-dlp or control its subsequent requests/redirects. Executable paths and arguments cannot be supplied through IPC. See [SECURITY.md](SECURITY.md) for the threat model, exact enforceable boundaries and residual risks.
 
-The adapter passes separate arguments, including `--no-playlist --dump-single-json --simulate --skip-download`. It ignores user configuration and plugin directories, disables the disk cache, and limits extraction to one item. It never downloads media or writes metadata files. The process has a 30-second deadline, a 4 MiB JSON limit and a 64 KiB diagnostic limit. Timeouts, output-limit errors and cancellation terminate the process. FFmpeg/ffprobe are not prerequisites for this metadata operation.
+The adapter passes separate arguments, including `--no-playlist --dump-single-json --simulate --skip-download`. It ignores user configuration and plugin directories, disables the disk cache, and limits extraction to one item. It never downloads media or writes metadata files. The operation has a 30-second deadline including runtime detection, a 4 MiB JSON limit and a 64 KiB diagnostic limit for extraction. Timeouts, output-limit errors and cancellation terminate the process. FFmpeg/ffprobe are not prerequisites for this metadata operation.
 
 Failures reject the IPC promise with a typed `{ code, message }` object. `invalid_url`, `unsupported_content`, `timeout` and `missing_yt_dlp` are distinct. Additional codes cover executable configuration/permissions, authentication requirements, JavaScript runtime requirements, network failures, excessive output, invalid metadata and other extraction failures. Messages provide corrective guidance without exposing raw tool diagnostics. Cookies, login and playlist extraction are outside this API.
 
-Use a current yt-dlp release: passing the dependency version check does not guarantee site compatibility. YouTube extraction requires the EJS challenge solver and a supported JavaScript runtime. Official yt-dlp executables include EJS; Python installations should use `yt-dlp[default]`, while third-party packages may need additional setup. Deno 2.3+ is enabled by yt-dlp by default; Node 22+ requires explicit activation. This adapter enables Node with `--js-runtimes node`, so the project's Node 24 prerequisite can serve as the runtime when available on the application's `PATH`. It does not enable remote component downloads. See the official [yt-dlp EJS installation guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
+### Output profiles
+
+The preview's **Output choices** radios select a profile locally; choosing a radio never starts a download. Rust owns format policy in `download_profiles.rs`; TypeScript owns presentation and the selected profile. **Download selected output** explicitly sends only a URL and profile. The metadata IPC returns four choices, each with a plan or an explanation of why it is unavailable.
+
+| Profile        | Output policy                                                                                                                                                                                                                                             |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `best_video`   | Best available original video with sound where confirmed audio exists. Use a progressive source directly, or merge supported separate video/audio streams into MKV without re-encoding. A genuinely video-only source is explicitly labeled **no sound**. |
+| `source_audio` | Prefer an audio-only source in its original container/codec, without FFmpeg. If only combined sources exist, extract their audio with FFmpeg without re-encoding.                                                                                         |
+| `mp3_audio`    | Explicit FFmpeg MP3 output; re-encoding is lossy. Existing MP3 may be reused.                                                                                                                                                                             |
+| `wav_audio`    | Explicit FFmpeg WAV output; decoding lossy audio does not restore lost detail and may greatly increase size.                                                                                                                                              |
+
+Ranking is deterministic: video height, frame rate, then reported video bitrate (total bitrate if video bitrate is absent); audio bitrate (total bitrate for an audio-only source), then sample rate. Unknown values do not invent quality, codecs or sizes. Prefer a direct progressive stream on a video-quality tie, then use stable format-ID tie breaks. Audio-only sources remain preferred over extracting from combined streams. Selection does not infer HDR, language preference or perceptual quality absent from metadata.
+
+Plans enumerate bounded, ranked alternatives (up to nine video alternatives, six conversion alternatives, three direct/extracted audio alternatives). yt-dlp selectors use `best*[format_id=ID]` with verified stream-kind filters; `+` joins separate streams and `/` provides ordered format-availability fallback. Safe IDs are 1–128 ASCII letters/digits/`_`/`-`/`.`, beginning with a letter/digit. Selector keywords such as `best` and `mp4` are interpreted as literal IDs by the identity filter. Unsafe/ambiguous IDs are never inserted as selector grammar. Output processing options are fixed enums, not frontend flags.
+
+Progressive alternatives retain their source container; `--merge-output-format mkv` affects only a real merge. Every plan describes its actual streams, container and operation. The executor re-extracts/re-plans and pins the highest-ranked validated alternative, including its extension; if that format disappears, it fails rather than silently changing output. Numeric format IDs are quoted as strings in yt-dlp filters. Missing processing tools can yield a lower-quality combined video source, without discarding available audio. Direct audio selections never include extraction options.
+
+Merging/extraction/conversion requires supported FFmpeg and ffprobe. Rust probes versions and FFmpeg's encoder list with fixed arguments, a five-second shared deadline and bounded output; preview analysis stays bounded to 30 seconds. MP3 requires `libmp3lame`, WAV requires `pcm_s16le`. Failed checks disable conversions while direct outputs remain usable. Execution revalidates these checks and binds resolved executable paths. For yt-dlp processing, ffprobe must be the companion of ffmpeg in the same folder; mismatched overrides fail with setup guidance.
+
+Conservative processing compatibility covers H.264/HEVC/VP8/VP9/AV1 video with AAC/ALAC/Opus/Vorbis/MP3/FLAC audio for MKV merges and known audio families for extraction/conversion. Combined sources also need a recognized video container (MP4/WebM/MKV/MOV/AVI/FLV/TS/M2TS/MPEG/MPG/3GP). Other codecs remain eligible for direct outputs with confirmed streams and a valid extension. These checks do not guarantee every source will decode or fit the disk. Reported sizes describe **source bytes**, not converted output sizes.
+
+### One download
+
+Choose the destination in **Settings**, preview a public URL, select an available output, then click **Download selected output**. The Rust task revalidates the destination, metadata, formats and tools. **Downloads** shows preparation, download, processing, completed or failed state; **Check status** refreshes it. Status polling runs only while a task is active. Editing the URL invalidates its preview but keeps the current task tracked.
+
+`create_download({ request: { url, profile } })` returns a random opaque ID; `get_download_status({ downloadId })` queries the latest task. Rust rejects a second active download. The ID remains stable until another task is started or the app closes; queue/history and detailed progress are outside this feature. No paths, selectors, cookies, codecs or flags are accepted from the renderer.
+
+yt-dlp writes partials and FFmpeg outputs to an exclusively created staging directory inside the chosen folder. Rust publishes only after successful process exit and a nonempty regular file with the expected extension exists. Names use the backend's portable title/ID policy and collision suffixes. Same-volume hard links publish without overwriting or duplicating large files; unsupported filesystems use exclusive handle-based copying. Errors are bounded static messages. Closing the app stops unfinished work; the process guard terminates descendants too. Cleanup is best-effort, so a crash or disconnected drive can leave a hidden `.media-downloader-*` staging directory, never a reported completed download.
+
+Live/upcoming/still-processing broadcasts and known DRM media have disabled choices with guidance; completed `was_live` recordings can be planned. No formats, unknown stream kinds, audio-only/video-only sources, invalid IDs and unsupported processing codecs produce deterministic failures or direct-source choices. The raw source table remains available for inspection.
+
+Default tests use fixtures without network/media tools. The full preview contract is shared in `src-tauri/tests/fixtures/media-preview.json` and compared against Rust's planner. With yt-dlp installed, this optional **offline simulation** check exercises its real selector parser and progressive fallback without downloading or converting media:
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml --locked installed_yt_dlp_accepts_generated_selectors_and_progressive_fallback_without_downloading -- --ignored --nocapture
+```
+
+Selector and processing semantics follow [yt-dlp format selection](https://github.com/yt-dlp/yt-dlp#format-selection) and [post-processing options](https://github.com/yt-dlp/yt-dlp#post-processing-options). Conversion implementation, playlists and actual downloads remain outside this issue.
+
+### JavaScript runtimes and EJS on Windows
+
+Use a current yt-dlp release: passing the dependency version check does not guarantee site compatibility. The runtime policy was checked against installed **yt-dlp 2026.08.19**, its `--help`, [runtime implementation](https://github.com/yt-dlp/yt-dlp/blob/2026.08.19/yt_dlp/utils/_jsruntime.py), and the official [EJS installation guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS). YouTube needs both a supported JavaScript runtime and matching EJS challenge solver scripts.
+
+Install **stable Deno ≥ 2.3.0** (recommended) **or Node ≥ 22.0.0**. Only one is needed; a Deno-only desktop installation requires neither Node, npm nor pnpm. Node 24 and pnpm remain frontend **development/build** prerequisites, not requirements of the compiled desktop app. Other metadata extractors that do not use JavaScript remain usable without either runtime. QuickJS and Bun are not selected by this app; install Deno or Node for the supported configuration.
+
+On Windows, use the native `deno.exe` from [Deno's installation guide](https://docs.deno.com/runtime/getting_started/installation/) or `node.exe` from [Node's download page](https://nodejs.org/en/download/). You can install Deno with `winget install --id DenoLand.Deno -e`. Add its directory to the user `PATH`, reopen the terminal, and restart the app. Check `deno --version` or `node --version`, then open **Settings → Media dependencies** to inspect versions. The runtime rows are alternatives; an unavailable alternative does not block analysis.
+
+For a location outside PATH, configure an **absolute executable file path** before starting the app, for example:
+
+```powershell
+$env:MEDIA_DOWNLOADER_DENO_PATH = 'C:\Media Tools\deno.exe'
+pnpm tauri dev # development only; a compiled app can be started directly instead
+```
+
+`MEDIA_DOWNLOADER_NODE_PATH` works the same way for `node.exe`. These are process environment variables; a compiled app must inherit them from its launcher or Windows user environment. Values must not contain surrounding quote characters or point to a directory, relative path, `.bat`/`.cmd` wrapper, or another script. A malformed or unusable explicit override is reported without falling back silently; remove it or correct it and restart. Stable numeric versions are supported; old/prerelease/malformed runtime versions are unavailable. An unsupported automatically discovered Deno can fall back to a supported Node.
+
+Rust resolves runtimes only from configured paths or absolute PATH directories, and probes both with fixed `--version` arguments in parallel (5 seconds and 16 KiB per stream). It prefers supported Deno, otherwise supported Node. Before enabling the selected runtime with one `--js-runtimes deno:ABSOLUTE_PATH` or `node:ABSOLUTE_PATH` argument, it passes `--no-js-runtimes` to disable yt-dlp's default/implicit runtime discovery. This avoids yt-dlp's Windows current-directory/runtime-wrapper lookup. No runtime is forced when none is usable; non-JS metadata can still succeed. Detection happens on each analysis, within its 30-second deadline.
+
+EJS is **separate** from Deno/Node. Current official yt-dlp executables include EJS. Python installations should install/update `yt-dlp[default]`; third-party packages must provide the matching `yt-dlp-ejs` version. Update EJS together with yt-dlp. This app always passes **`--no-remote-components`** and ignores user yt-dlp configuration: `ejs:github`/`ejs:npm` downloads are never enabled. Install the components yourself rather than enabling remote downloads through this app.
+
+Errors distinguish `missing_yt_dlp`, `runtime_required`, `runtime_unsupported`, `runtime_invalid_configuration` and `ejs_required`. Known missing/outdated EJS and missing-runtime warnings are checked even if yt-dlp exits successfully, so incomplete challenge-dependent results are not silently presented as success. Other challenge failures use `extraction_failed`; the app does not claim every failure means EJS is missing. Runtime probes and extraction never expose raw stderr, executable paths, signed URLs or secrets in error messages. EJS availability is diagnosed during extraction, not inferred from the version-only Settings check.
+
+Future packaging must explicitly bundle a supported runtime and compatible yt-dlp/EJS together, review their licenses, and update/test them as a set. The existing executable resolver and process-runner interfaces can supply verified sidecar paths later; no packaging, binary installation or component auto-update is implemented here.
 
 ### Run locally
 
@@ -141,9 +208,19 @@ The generated demo logos and favicon are removed. `static/favicon.svg` is the so
 
 Only one extraction can be active. The input and navigation remain usable while it loads. Editing the URL immediately clears the old preview and invalidates the active request, even if the user later returns to the same URL. Its late success/error is ignored; after the current check finishes (Rust enforces a 30-second maximum), submit the new URL. Repeated clicks/Enter cannot launch concurrent extractions. There is no automatic analysis on typing or polling.
 
-Unknown fields remain explicit (untitled media, unknown uploader/duration/streams, unavailable thumbnail or no format information). A failed thumbnail falls back without losing metadata; only HTTP(S) thumbnail URLs without credentials are loaded, with no referrer. Format labels distinguish audio-only, video-only, combined and unknown streams and show the source container/codecs. Exact and estimated file sizes are distinguished. They do not promise downloadable MP3/MP4 output, merging or conversion. Download controls remain unavailable.
+Unknown fields remain explicit (untitled media, unknown uploader/duration/streams, unavailable thumbnail or no format information). A failed or unapproved thumbnail falls back without losing metadata. Only credential-free HTTPS thumbnails from the exact origins in [security-policy.json](security-policy.json) are loaded, with no referrer: currently YouTube's `i.ytimg.com` and Vimeo's `i.vimeocdn.com`. Other public media sites remain usable with a thumbnail fallback. Metadata stays escaped text and images never become links or privileged navigation. Format labels distinguish audio-only, video-only, combined and unknown streams and show the source container/codecs. Exact and estimated file sizes are distinguished. They do not promise downloadable MP3/MP4 output, merging or conversion. Download controls remain unavailable.
 
-Opening Settings runs one local dependency check; rechecks are manual. Its IPC/state controller lives outside the visual component in `dependency-check.svelte.ts`. There are no app polling loops, timers or idle animations.
+Opening Settings runs one destination check and one local dependency check for yt-dlp, FFmpeg, ffprobe, Deno and Node; rechecks are manual. Their IPC/state controllers live outside the visual components. There are no app polling loops, timers or idle animations.
+
+### Download destination
+
+In Settings, **Choose folder** opens the native single-folder dialog. Cancellation keeps the previous choice. The default is the OS user's Downloads folder (including OS redirection); folders are never created automatically at the destination. **Use Downloads** clears the saved choice. A validated selection is saved as a versioned `destination.json` in Tauri's application configuration directory (`%APPDATA%/com.arthur.media-downloader` on Windows), using a temporary file and atomic replacement. Corrupt/unreadable preferences fail with guidance and can be reset or replaced by a new selection. A saved folder that disappears stays selected but unavailable until restored or explicitly changed; there is no silent fallback. Selection does not start a download or leave output placeholders.
+
+Rust resolves the existing absolute directory, performs a real exclusive one-byte write probe (closed and removed immediately), and checks space available to the current user with `fs4`. Permission, disconnected-drive, no-space and space-query failures block preparation. Below 64 MiB a warning is shown; a metadata size estimate is never treated as a reliable fit calculation. The future executor must revalidate immediately before writing and handle disk errors throughout the write, since available space and permissions can change.
+
+`destinations::validate_destination` and `ValidatedDestination::reserve_output` centralize backend preparation. Names use a sanitized title plus media ID and an ASCII alphanumeric extension. Windows device names, invalid characters, controls, trailing dots/spaces, empty names, separators and traversal are handled. Unicode is preserved without splitting characters; names are bounded in both UTF-8 bytes and UTF-16 units. File creation uses `create_new`, with ` (1)`, ` (2)`, etc. on collisions (up to 10,000 candidates), so existing files, directories, links and simultaneous requests cannot silently overwrite each other. The executor must write through the reserved file handle, never reopen its path with truncation or pass untrusted titles as yt-dlp output templates. The reservation API creates an empty file; the future executor owns cancellation/error cleanup. It is deliberately not exposed through IPC and is not called merely by choosing a folder. Downloads remain outside this issue's scope.
+
+Offline Rust tests cover missing/invalid destinations, injected permission/space failures, preference restart/reset/failure, Unicode/space paths, very long and malicious titles, reserved names, hard links, case collisions on Windows and concurrent reservations. The registered destination commands are also exercised through Tauri IPC with an isolated app-config directory: a new app restores the preference, web-provided paths cannot change it, concurrent mutations are rejected, and missing/corrupt preferences return typed errors. Svelte/browser tests cover native-selection IPC, cancellation, unavailable-folder recovery, escaped path display, busy controls and idle behavior. For a native smoke check, open Settings, choose a temporary folder containing spaces and Unicode, cancel a second dialog, restart the app to verify persistence, then remove that temporary folder and check again; finally use Downloads. See [SECURITY.md](SECURITY.md) for the local-filesystem trust boundary.
 
 To run the browser checks against a fresh production build:
 
@@ -152,7 +229,7 @@ pnpm exec playwright install chromium --only-shell
 pnpm test:ui
 ```
 
-Playwright is a development-only dependency. The tests cover six viewport sizes (800×600, 640×480, 1024×768, 480×640, 320×640 and 400×300), all three views, populated metadata/formats, long version strings, Enter submission, loading/editing, stale results, setup errors, keyboard navigation, the skip link, visible focus, a consistent dark theme and idle network/IPC behavior. The smaller layouts and populated previews scroll vertically when needed; controls and content must not overflow horizontally. Tests launch their own preview server on `127.0.0.1:4173`, mock the Tauri IPC boundary and intercept fixture thumbnails. Workspace and populated-preview screenshots are saved under ignored `test-results/`; failed checks retain screenshots and traces there.
+Playwright is a development-only dependency. The tests cover six viewport sizes (800×600, 640×480, 1024×768, 480×640, 320×640 and 400×300), all three views, populated metadata/formats, long version strings, Enter submission, loading/editing, stale results, setup errors, keyboard navigation, the skip link, visible focus, a consistent dark theme and idle network/IPC behavior. The smaller layouts and populated previews scroll vertically when needed; controls and content must not overflow horizontally. `test:ui` also runs Rust's `production_security_assets` test with `custom-protocol`, checking generated app permissions and exporting Tauri's actual production assets/CSP into ignored test artifacts. A dedicated test server serves those headers/assets on `127.0.0.1:4173`; browser tests mock the Tauri IPC boundary and intercept fixture thumbnails. Security checks cover inline/remote scripts, eval, frames, network/image escapes, thumbnail redirects and malicious metadata under that production CSP. Workspace and populated-preview screenshots are saved under ignored `test-results/`; failed checks retain screenshots and traces there.
 
 ### Rust checks
 
@@ -164,7 +241,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-Run `cargo fmt --all` in `src-tauri` to apply Rust formatting. Rust tests cover `greet`, version parsing, configured/PATH resolution, structured errors, registered Tauri IPC commands and the mockable runner. Metadata fixtures cover audio-only, video-only, combined, direct and unknown formats, malformed responses and unsupported playlists. A small native fixture is compiled with the installed Rust compiler to exercise paths containing spaces, literal URL arguments, large JSON, broken/missing executables, failed exits, output limits, timeouts and cancellation. The default suite needs no network or installed media tools.
+Run `cargo fmt --all` in `src-tauri` to apply Rust formatting. Rust tests cover version parsing, configured/PATH resolution, structured errors, registered Tauri IPC commands and the mockable runner. Security tests cover local protocols/names, private numeric and DNS addresses, mixed DNS answers, DNS failures/timeouts, thumbnail origins, navigation restrictions and fixed help topics. Runtime tests cover no runtime, Deno-only, Node-only, both, old/malformed versions, fallback, invalid overrides, and sanitized runtime/EJS warnings on successful and failed extractions. Metadata fixtures cover audio-only, video-only, combined, direct and unknown formats, malformed responses and unsupported playlists. A small native fixture is compiled with the installed Rust compiler to exercise paths containing spaces, literal URL arguments, large JSON, broken/missing executables, failed exits, output limits, timeouts and cancellation. The default suite needs no network or installed media tools.
 
 On Windows MSVC, `build.rs` embeds the Common Controls v6 manifest in the application and test targets so the Tauri IPC test harness loads correctly. This preserves Tauri's default manifest dependency and avoids [the known manifest-less test loading failure](https://github.com/tauri-apps/tauri/issues/13419).
 
@@ -192,6 +269,35 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked authorized_public_url_i
 
 This real-tool check is also ignored in the default suite and CI and downloads no media.
 
+The real offline download test uses the committed one-second synthetic DASH fixture,
+an ephemeral loopback HTTP server, installed yt-dlp/FFmpeg/ffprobe, and ffprobe checks
+of merged MKV, source AAC, MP3 and WAV streams. It also tests HTTP failure and cleanup:
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml --locked --features custom-protocol real_offline_http_download_and_ffmpeg_merge -- --ignored
+```
+
+This test is opt-in locally and explicitly run in CI after installing pinned,
+SHA-256-verified media tools with `tests/install-media-test-tools.ps1`. Fixture
+requests stay on loopback; production commands continue to reject private URLs.
+The ordinary Rust suite needs no media tools and covers streaming process faults,
+missing/empty/wrong outputs, collisions, bounded errors, descendant termination,
+typed IPC, stable IDs and exclusive task ownership.
+
+To test a real public **source-audio download**, independently of the metadata-only
+checks, set an explicitly authorized URL:
+
+```powershell
+$env:MEDIA_DOWNLOADER_DOWNLOAD_TEST_URL = 'https://storage.googleapis.com/shaka-demo-assets/sintel/dash.mpd'
+cargo test --manifest-path src-tauri/Cargo.toml --locked --features custom-protocol authorized_public_download_ipc_integration -- --ignored --nocapture
+```
+
+The example is the open Blender film Sintel in [Shaka's downloadable demo assets](https://github.com/shaka-project/shaka-player/blob/main/demo/common/assets.js).
+This test exercises preview, creation and status through the registered Tauri IPC
+commands. It stores the completed file and a status record under an isolated
+`test-results/public-download-*/Téléchargements 日本語 avec espaces` folder;
+it does not change the user's actual saved destination. It is never run in CI.
+
 ### Desktop build and smoke check
 
 From the repository root:
@@ -201,11 +307,11 @@ pnpm tauri build --debug --no-bundle -- --locked
 pnpm tauri dev
 ```
 
-The first command compiles the frontend and desktop executable without generating installers. In the development window, paste an authorized public URL and press Enter or click **Preview media**. Check its title/uploader/duration/thumbnail and source format labels. During a request, edit the URL and verify that the previous response is ignored, then analyze the new URL after the request ends. Check a malformed URL and retry after any error. Switch to Downloads, then Settings and verify the three tool statuses and **Check again**. Navigate with Tab/Shift+Tab and Enter, verify focus and the skip link, and resize the window: the layout should reflow without horizontal clipping. Downloads remain unavailable. Close the application and stop the development command when finished.
+The first command compiles the frontend and desktop executable without generating installers. In the development window, paste an authorized public URL and press Enter or click **Preview media**. Check its title/uploader/duration/thumbnail and source format labels. During a request, edit the URL and verify that the previous response is ignored, then analyze the new URL after the request ends. Check a malformed URL and retry after any error. Switch to Downloads, then Settings and verify the five tool statuses, the Deno/Node alternative guidance and **Check again**. Navigate with Tab/Shift+Tab and Enter, verify focus and the skip link, and resize the window: the layout should reflow without horizontal clipping. Choose an output and click Download selected output only for media you are authorized to download. Check the current task in Downloads and the completed path or failure guidance. Close the application and stop the development command when finished.
 
 ### Continuous integration
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on pull requests and pushes to `main`. It installs dependencies from `pnpm-lock.yaml`, checks frontend formatting, lint and types, runs Vitest, builds the frontend, installs Chromium's headless shell and runs the layout tests, checks Rust formatting, runs Cargo check, Clippy and tests with `Cargo.lock`, and compiles the desktop application without installers.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on pull requests and pushes to `main`. It installs dependencies from `pnpm-lock.yaml`, checks frontend formatting, lint and types, runs Vitest, builds the frontend, installs Chromium's headless shell and runs the layout tests, checks Rust formatting, runs Cargo check, Clippy and tests with `Cargo.lock`, runs the offline real-tool download/processing test, and compiles the desktop application without installers.
 
 The workflow targets `windows-latest`, which supplies Visual Studio/MSVC and the Windows SDK. It uses Node 24, the pinned pnpm version and stable Rust with rustfmt/Clippy. Tests do not open a WebView; interactive local development requires WebView2. Linux and macOS runners are not configured by this ticket and would need their Tauri native prerequisites.
 
@@ -227,7 +333,7 @@ Svelte 5 / TypeScript
         +-- Settings and download state
 ```
 
-The frontend will never be given a generic shell-execution API. Rust will validate input and invoke external tools with explicit arguments, bounded lifetimes, and structured errors.
+The frontend has no generic shell-execution API. Rust validates input and invokes external tools with explicit arguments, bounded lifetimes, and structured errors. Eight typed local main-window commands cover metadata, dependency checks, fixed setup guides, native destination selection and a single download/status API. A restrictive production CSP and native navigation/new-window handlers protect the WebView. The opener's JavaScript handler/default permissions are disabled; setup guides use a Rust enum mapped to fixed HTTPS pages. See [SECURITY.md](SECURITY.md) before adding IPC privileges.
 
 ## Contributing
 

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import mediaFixture from "../../src-tauri/tests/fixtures/media.normalized.json" with { type: "json" };
+import mediaFixture from "../../src-tauri/tests/fixtures/media-preview.json" with { type: "json" };
 
 test("Enter validates input, loading stays editable, and late metadata cannot overwrite a new URL", async ({
   page,
@@ -67,8 +67,8 @@ test("Enter validates input, loading stays editable, and late metadata cannot ov
   ]);
   await expect(page.getByText("Video only", { exact: true })).toBeVisible();
   await expect(
-    page.getByRole("button", { name: /^Download |Convert/ }),
-  ).toHaveCount(0);
+    page.getByRole("button", { name: "Download selected output" }),
+  ).toBeEnabled();
 });
 
 test("missing dependency feedback guides setup and never exposes a process log", async ({

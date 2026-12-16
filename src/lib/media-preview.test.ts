@@ -7,11 +7,13 @@ import {
   within,
 } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import fixture from "../../src-tauri/tests/fixtures/media.normalized.json";
+import rawFixture from "../../src-tauri/tests/fixtures/media-preview.json";
 import type { MediaInfo } from "./media-info";
 import Page from "../routes/+page.svelte";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+const fixture = rawFixture as MediaInfo &
+  Pick<typeof rawFixture, "title" | "thumbnail">;
 
 async function submit(url: string) {
   const input = screen.getByRole("textbox", { name: "Public media URL" });
@@ -95,7 +97,10 @@ describe("media preview", () => {
     ["timeout", "Analysis timed out"],
     ["unsupported_content", "Media unavailable"],
     ["extraction_failed", "Could not analyze this media"],
-    ["runtime_required", "Additional runtime required"],
+    ["runtime_required", "JavaScript runtime required"],
+    ["runtime_unsupported", "JavaScript runtime unavailable or unsupported"],
+    ["runtime_invalid_configuration", "Check your JavaScript runtime setup"],
+    ["ejs_required", "EJS challenge solver required"],
     ["authentication_required", "This media requires access"],
     ["network_error", "Could not reach the media"],
     ["invalid_metadata", "Unexpected media metadata"],
@@ -150,6 +155,7 @@ describe("media preview", () => {
       uploader: null,
       thumbnail: null,
       formats: [],
+      downloadChoices: [],
     });
     render(Page);
     await submit("https://media.example.org/live");
@@ -198,7 +204,7 @@ describe("media preview", () => {
         ...fixture,
         id: "next",
         title: "Next media",
-        thumbnail: "https://media.example.org/next.jpg",
+        thumbnail: "https://i.ytimg.com/next.jpg",
       });
     render(Page);
     await submit("https://media.example.org/first");
@@ -208,7 +214,7 @@ describe("media preview", () => {
     expect(screen.getByRole("heading", { name: fixture.title })).toBeTruthy();
     await submit("https://media.example.org/next");
     expect(((await screen.findByRole("img")) as HTMLImageElement).src).toBe(
-      "https://media.example.org/next.jpg",
+      "https://i.ytimg.com/next.jpg",
     );
   });
 

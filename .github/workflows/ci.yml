@@ -44,15 +44,20 @@ jobs:
         run: pnpm build
       - name: Install UI test browser
         run: pnpm exec playwright install chromium --only-shell
-      - name: Test desktop layout in Chromium
-        run: pnpm exec playwright test
+      - name: Test production CSP, permissions and desktop layout
+        run: pnpm test:ui
       - name: Check Rust formatting
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
       - name: Check Rust
         run: cargo check --manifest-path src-tauri/Cargo.toml --locked
       - name: Lint Rust
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets --features custom-protocol -- -D warnings
       - name: Test Rust
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --features custom-protocol
+      - name: Install pinned media tools for offline integration test
+        shell: pwsh
+        run: ./tests/install-media-test-tools.ps1 -Directory "$env:RUNNER_TEMP/media-download-tools"
+      - name: Download and process the offline HTTP fixture with real tools
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --features custom-protocol real_offline_http_download_and_ffmpeg_merge -- --ignored
       - name: Build desktop application (without installers)
         run: pnpm tauri build --debug --no-bundle -- --locked

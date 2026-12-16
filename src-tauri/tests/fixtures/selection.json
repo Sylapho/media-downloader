@@ -1,0 +1,45 @@
+{
+  "id": "selection",
+  "formats": [
+    {
+      "format_id": "audio-low",
+      "ext": "m4a",
+      "acodec": "mp4a.40.2",
+      "vcodec": "none",
+      "abr": 64,
+      "filesize": 1000
+    },
+    {
+      "format_id": "audio-best",
+      "ext": "webm",
+      "acodec": "opus",
+      "vcodec": "none",
+      "abr": 160,
+      "filesize": 2000
+    },
+    {
+      "format_id": "video-best",
+      "ext": "webm",
+      "acodec": "none",
+      "vcodec": "vp9",
+      "height": 1080,
+      "fps": 60,
+      "filesize_approx": 10000
+    },
+    {
+      "format_id": "progressive",
+      "ext": "mp4",
+      "acodec": "mp4a.40.2",
+      "vcodec": "avc1.42001E",
+      "height": 360,
+      "fps": 30
+    },
+    {
+      "format_id": "storyboard",
+      "ext": "mhtml",
+      "vcodec": "images",
+      "protocol": "mhtml"
+    },
+    { "format_id": "drm", "ext": "mp4", "has_drm": true, "vcodec": "h264" }
+  ]
+}

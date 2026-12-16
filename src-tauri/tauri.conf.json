@@ -12,13 +12,49 @@
   "app": {
     "windows": [
       {
+        "label": "main",
+        "create": false,
+        "dragDropEnabled": false,
         "title": "Media Downloader",
         "width": 800,
         "height": 600
       }
     ],
     "security": {
-      "csp": null
+      "capabilities": ["default"],
+      "freezePrototype": true,
+      "csp": {
+        "default-src": "'none'",
+        "script-src": "'self'",
+        "script-src-attr": "'none'",
+        "style-src": "'self'",
+        "style-src-attr": "'none'",
+        "img-src": "'self' https://i.ytimg.com https://i.vimeocdn.com",
+        "font-src": "'self'",
+        "connect-src": "ipc: http://ipc.localhost",
+        "object-src": "'none'",
+        "frame-src": "'none'",
+        "frame-ancestors": "'none'",
+        "worker-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'"
+      },
+      "devCsp": {
+        "default-src": "'none'",
+        "script-src": "'self' 'unsafe-inline'",
+        "script-src-attr": "'none'",
+        "style-src": "'self' 'unsafe-inline'",
+        "style-src-attr": "'none'",
+        "img-src": "'self' https://i.ytimg.com https://i.vimeocdn.com",
+        "font-src": "'self'",
+        "connect-src": "'self' ipc: http://ipc.localhost ws://localhost:1420 ws://127.0.0.1:1420",
+        "object-src": "'none'",
+        "frame-src": "'none'",
+        "frame-ancestors": "'none'",
+        "worker-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'"
+      }
     }
   },
   "bundle": {

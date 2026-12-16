@@ -75,6 +75,71 @@ fn rejects_old_versions_without_losing_the_version() {
 }
 
 #[test]
+fn runtime_versions_match_stable_yt_dlp_minimums_and_preserve_old_versions() {
+    for (tool, text, version, supported) in [
+        (
+            Tool::Deno,
+            "deno 2.3.0 (stable, release)\nv8 13.5\ntypescript 5.8",
+            "2.3.0",
+            true,
+        ),
+        (Tool::Deno, "deno 2.2.9", "2.2.9", false),
+        (Tool::Deno, "deno 3.0.0", "3.0.0", true),
+        (Tool::Node, "v22.0.0\r\n", "22.0.0", true),
+        (Tool::Node, "v21.9.0", "21.9.0", false),
+        (Tool::Node, "v24.8.0", "24.8.0", true),
+    ] {
+        assert_eq!(parse_version(tool, text), Some((version.into(), supported)));
+    }
+    for (tool, text) in [
+        (Tool::Deno, "v24.8.0"),
+        (Tool::Node, "deno 2.3.0"),
+        (Tool::Node, "v22.0.0-rc.1"),
+        (Tool::Deno, "deno 2.3.0-rc.1"),
+        (Tool::Node, "v22.0.0 token=secret"),
+        (Tool::Deno, "deno 2.3"),
+        (Tool::Deno, "deno 2.3.0.1"),
+        (Tool::Node, "v+22.0.0"),
+    ] {
+        assert_eq!(parse_version(tool, text), None, "{tool:?}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn runtime_probes_never_expose_raw_diagnostics_or_process_failures() {
+    for tool in [Tool::Deno, Tool::Node] {
+        let runner = MockRunner {
+            result: |_: &ProcessRequest| {
+                Ok(ProcessOutput {
+                    success: false,
+                    stdout: vec![],
+                    stderr: b"token=private-secret C:/private/path".to_vec(),
+                })
+            },
+            requests: Mutex::new(vec![]),
+        };
+        let status = check_tool(tool, &runner, &NameResolver).await;
+        let serialized = serde_json::to_string(&status).unwrap();
+        assert!(!serialized.contains("private-secret"));
+        assert!(!serialized.contains("C:/private/path"));
+        assert_eq!(status.error.unwrap().code, ErrorCode::NonZeroExit);
+        let runner = MockRunner {
+            result: |_: &ProcessRequest| {
+                Err(ProcessError::Failed(
+                    "token=private-secret C:/private/path".into(),
+                ))
+            },
+            requests: Mutex::new(vec![]),
+        };
+        let status = check_tool(tool, &runner, &NameResolver).await;
+        assert!(!serde_json::to_string(&status)
+            .unwrap()
+            .contains("private-secret"));
+        assert_eq!(status.error.unwrap().code, ErrorCode::SpawnFailed);
+    }
+}
+
+#[test]
 fn rejects_malformed_dates_wrong_tools_and_unnumbered_builds() {
     for text in [
         "",
@@ -108,6 +173,10 @@ async fn returns_all_tools_in_order_and_only_passes_fixed_version_arguments() {
                 output("2026.10.01")
             } else if request.program.to_string_lossy().starts_with("ffprobe") {
                 output("ffprobe version 8.0.1")
+            } else if request.program.to_string_lossy().starts_with("deno") {
+                output("deno 2.3.0")
+            } else if request.program.to_string_lossy().starts_with("node") {
+                output("v22.0.0")
             } else {
                 output("ffmpeg version 8.0.1")
             }
@@ -117,16 +186,24 @@ async fn returns_all_tools_in_order_and_only_passes_fixed_version_arguments() {
     let results = check_dependencies(&runner, &default_locations()).await;
     assert_eq!(
         results.iter().map(|s| s.tool).collect::<Vec<_>>(),
-        [Tool::YtDlp, Tool::Ffmpeg, Tool::Ffprobe]
+        [
+            Tool::YtDlp,
+            Tool::Ffmpeg,
+            Tool::Ffprobe,
+            Tool::Deno,
+            Tool::Node
+        ]
     );
     assert!(results
         .iter()
         .all(|s| s.available && s.version.is_some() && s.error.is_none()));
     let requests = runner.requests.lock().unwrap();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 5);
     assert_eq!(requests[0].args, ["--version"]);
     assert_eq!(requests[1].args, ["-version"]);
     assert_eq!(requests[2].args, ["-version"]);
+    assert_eq!(requests[3].args, ["--version"]);
+    assert_eq!(requests[4].args, ["--version"]);
     assert!(requests.iter().all(|r| r.timeout == Duration::from_secs(5)));
     #[cfg(windows)]
     assert!(requests
@@ -247,7 +324,7 @@ async fn configured_paths_are_used_literally_without_falling_back() {
         .join("tools with spaces & literal")
         .join("yt-dlp.exe");
     let locations = LocalExecutables {
-        paths: [Some(path.clone()), None, None],
+        paths: [Some(path.clone()), None, None, None, None],
         search_path: vec![],
     };
     let runner = MockRunner {
@@ -277,7 +354,7 @@ async fn rejects_relative_empty_and_shell_script_configuration_before_running() 
             Tool::YtDlp,
             &runner,
             &LocalExecutables {
-                paths: [Some(path), None, None],
+                paths: [Some(path), None, None, None, None],
                 search_path: vec![],
             },
         )
@@ -351,13 +428,15 @@ async fn native_processes_handle_spaces_broken_files_limits_timeouts_and_cancell
             Some(copy("yt-dlp")),
             Some(copy("ffmpeg")),
             Some(copy("ffprobe")),
+            Some(copy("deno")),
+            Some(copy("node")),
         ],
         search_path: vec![],
     };
     let statuses = check_dependencies(&runner, &locations).await;
     assert!(statuses.iter().all(|s| s.available), "{statuses:?}");
     let from_path = LocalExecutables {
-        paths: [None, None, None],
+        paths: [None, None, None, None, None],
         search_path: vec![PathBuf::from("relative"), dir.clone()],
     };
     let statuses = check_dependencies(&runner, &from_path).await;
@@ -366,7 +445,7 @@ async fn native_processes_handle_spaces_broken_files_limits_timeouts_and_cancell
         "PATH lookup: {statuses:?}"
     );
     assert!(LocalExecutables {
-        paths: [None, None, None],
+        paths: [None, None, None, None, None],
         search_path: vec![]
     }
     .resolve(Tool::YtDlp)
@@ -449,7 +528,10 @@ async fn locally_installed_ffmpeg_and_ffprobe_are_detected() {
     let statuses =
         check_dependencies(&TokioProcessRunner, &LocalExecutables::from_environment()).await;
     println!("{}", serde_json::to_string_pretty(&statuses).unwrap());
-    for status in statuses.iter().filter(|status| status.tool != Tool::YtDlp) {
+    for status in statuses
+        .iter()
+        .filter(|status| matches!(status.tool, Tool::Ffmpeg | Tool::Ffprobe))
+    {
         assert!(status.available, "{status:?}");
     }
 }

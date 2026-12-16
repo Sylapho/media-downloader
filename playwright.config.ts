@@ -4,6 +4,7 @@ export default defineConfig({
   testDir: "./tests/ui",
   fullyParallel: false,
   workers: 1,
+  outputDir: "test-results/playwright",
   reporter: "list",
   use: {
     baseURL: "http://127.0.0.1:4173",
@@ -14,7 +15,7 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   webServer: {
-    command: "pnpm preview --host 127.0.0.1 --port 4173 --strictPort",
+    command: "node tests/ui/serve-tauri-assets.mjs",
     url: "http://127.0.0.1:4173",
     reuseExistingServer: false,
   },

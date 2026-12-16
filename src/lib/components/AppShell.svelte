@@ -1,14 +1,19 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, onDestroy } from "svelte";
   import Icon from "$lib/components/Icon.svelte";
   import Button from "$lib/components/ui/button/Button.svelte";
   import Input from "$lib/components/ui/input/Input.svelte";
   import DependencyStatus from "$lib/DependencyStatus.svelte";
+  import DestinationSettings from "$lib/components/DestinationSettings.svelte";
   import MediaPreview from "$lib/components/MediaPreview.svelte";
   import { createMediaPreview } from "$lib/media-preview.svelte";
+  import { createDownload } from "$lib/download.svelte";
+  import DownloadStatus from "$lib/components/DownloadStatus.svelte";
 
   let view = $state<"new" | "downloads" | "settings">("new");
   const preview = createMediaPreview();
+  const download = createDownload();
+  onDestroy(download.dispose);
   let heading: HTMLHeadingElement;
 
   const navigation = [
@@ -110,7 +115,7 @@
               ? "A link is the starting point. Keep everything in one place."
               : view === "downloads"
                 ? "Your downloads will appear here."
-                : "Check the tools available to your desktop app."}
+                : "Choose a download folder and check your local tools."}
           </p>
         </div>
         <span
@@ -177,6 +182,8 @@
           error={preview.error}
           changedWhilePending={preview.changedWhilePending}
           onsettings={() => navigate("settings")}
+          selectedProfile={preview.selectedProfile}
+          onselect={preview.selectProfile}
         />
 
         <section
@@ -190,38 +197,80 @@
             />
             <div>
               <h2 id="downloads-heading" class="font-medium">Downloads</h2>
-              <p class="mt-1 text-xs text-muted-foreground">No downloads yet</p>
+              <p class="mt-1 text-xs text-muted-foreground">
+                {download.status
+                  ? "Latest download available"
+                  : "No downloads yet"}
+              </p>
             </div>
           </div>
           <Button variant="ghost" onclick={() => navigate("downloads")}
-            >View downloads <Icon name="arrow" class="size-4" /></Button
+            >View downloads
+            <Icon name="arrow" class="size-4" /></Button
           >
         </section>
+        {#if preview.media && preview.downloadRequest}
+          <div class="mt-4 flex flex-wrap items-center gap-3">
+            <Button
+              disabled={download.active}
+              onclick={() =>
+                download.start(preview.url, preview.downloadRequest!.profile)}
+            >
+              <Icon name="download" class="size-4" />{download.starting
+                ? "Starting…"
+                : "Download selected output"}
+            </Button>
+            <p class="text-xs text-muted-foreground">
+              Uses the destination saved in Settings.
+            </p>
+          </div>
+        {/if}
+        {#if download.error && !download.status}<p
+            role="alert"
+            class="mt-3 text-sm"
+          >
+            {download.error}
+          </p>{/if}
+        {#if download.status}<DownloadStatus
+            status={download.status}
+            error={download.error}
+            oncheck={() => void download.check()}
+            onsettings={() => navigate("settings")}
+          />{/if}
       {:else if view === "downloads"}
-        <section
-          aria-labelledby="queue-heading"
-          class="rounded-xl border bg-card px-6 py-12 text-center"
-        >
-          <span
-            class="mx-auto mb-5 flex size-14 items-center justify-center rounded-2xl border bg-secondary text-muted-foreground"
-            ><Icon name="download" class="size-7" /></span
+        {#if download.status}
+          <DownloadStatus
+            status={download.status}
+            error={download.error}
+            oncheck={() => void download.check()}
+            onsettings={() => navigate("settings")}
+          />
+        {:else}
+          <section
+            aria-labelledby="queue-heading"
+            class="rounded-xl border bg-card px-6 py-12 text-center"
           >
-          <h2 id="queue-heading" class="text-lg font-medium">
-            Your queue is clear
-          </h2>
-          <p
-            class="mx-auto mt-3 max-w-sm leading-relaxed text-muted-foreground"
-          >
-            Download controls and progress will live here. Downloads are not
-            available in this version.
-          </p>
-          <Button
-            variant="secondary"
-            class="mt-6"
-            onclick={() => navigate("new")}
-            ><Icon name="plus" class="size-4" />Back to new media</Button
-          >
-        </section>
+            <span
+              class="mx-auto mb-5 flex size-14 items-center justify-center rounded-2xl border bg-secondary text-muted-foreground"
+              ><Icon name="download" class="size-7" /></span
+            >
+            <h2 id="queue-heading" class="text-lg font-medium">
+              Your queue is clear
+            </h2>
+            <p
+              class="mx-auto mt-3 max-w-sm leading-relaxed text-muted-foreground"
+            >
+              Preview a public media URL, choose an output and start one
+              download. Your current download status will appear here.
+            </p>
+            <Button
+              variant="secondary"
+              class="mt-6"
+              onclick={() => navigate("new")}
+              ><Icon name="plus" class="size-4" />Back to new media</Button
+            >
+          </section>
+        {/if}
       {:else}
         <section
           aria-labelledby="appearance-heading"
@@ -237,6 +286,7 @@
             >Dark theme</span
           >
         </section>
+        <DestinationSettings />
         <DependencyStatus />
       {/if}
     </div>

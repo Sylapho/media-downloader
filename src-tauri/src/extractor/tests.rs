@@ -1,4 +1,5 @@
 use super::*;
+use crate::url_policy::tests::PublicDns;
 use crate::{
     dependencies::DependencyError,
     process::{ProcessOutput, TokioProcessRunner},
@@ -10,7 +11,12 @@ const MEDIA: &[u8] = include_bytes!("../../tests/fixtures/media.json");
 struct Resolver;
 impl ExecutableResolver for Resolver {
     fn resolve(&self, tool: Tool) -> Result<PathBuf, DependencyError> {
-        assert_eq!(tool, Tool::YtDlp);
+        if tool != Tool::YtDlp {
+            return Err(DependencyError {
+                code: DependencyErrorCode::NotFound,
+                message: "not installed".into(),
+            });
+        }
         Ok(std::env::temp_dir()
             .join("tools with spaces")
             .join("yt-dlp.exe"))
@@ -57,7 +63,7 @@ fn preserves_unknowns_filters_invalid_numbers_and_falls_back_to_a_safe_thumbnail
     assert_eq!(media.uploader.as_deref(), Some("Fallback channel"));
     assert_eq!(
         media.thumbnail.as_deref(),
-        Some("https://media.example.org/large.jpg")
+        Some("https://i.vimeocdn.com/large.jpg")
     );
     assert_eq!(media.formats.len(), 1);
     let format = &media.formats[0];
@@ -160,7 +166,7 @@ async fn invalid_input_never_resolves_or_runs_a_process() {
         response: || panic!("invalid input ran process"),
         requests: Mutex::new(vec![]),
     };
-    let extractor = YtDlpExtractor::new(&runner, &NoResolver);
+    let extractor = YtDlpExtractor::new(&runner, &NoResolver).with_dns(&PublicDns);
     for url in [
         "https:///media.example.org/watch",
         "https://media.example.org\\private",
@@ -210,6 +216,7 @@ async fn adapter_uses_separate_safe_arguments_and_bounded_process_policy() {
     };
     let url = "https://media.example.org/watch?v=x&text=hello;%24(calc)";
     let media = YtDlpExtractor::new(&runner, &Resolver)
+        .with_dns(&PublicDns)
         .extract(url)
         .await
         .unwrap();
@@ -271,6 +278,7 @@ async fn process_failures_have_distinct_actionable_codes() {
             requests: Mutex::new(vec![]),
         };
         let error = YtDlpExtractor::new(&runner, &Resolver)
+            .with_dns(&PublicDns)
             .extract("https://media.example.org/watch")
             .await
             .unwrap_err();
@@ -305,6 +313,7 @@ async fn missing_and_invalid_configuration_do_not_run_yt_dlp() {
         ),
     ] {
         let error = YtDlpExtractor::new(&runner, &BadResolver(code))
+            .with_dns(&PublicDns)
             .extract("https://media.example.org/watch")
             .await
             .unwrap_err();
@@ -333,7 +342,7 @@ async fn nonzero_exits_classify_content_network_and_runtime_failures_without_lea
         ),
         (
             "ERROR: yt-dlp-ejs challenge solving failed",
-            ExtractionErrorCode::RuntimeRequired,
+            ExtractionErrorCode::ExtractionFailed,
         ),
         ("ERROR: connection timed out", ExtractionErrorCode::Timeout),
         (
@@ -356,6 +365,7 @@ async fn nonzero_exits_classify_content_network_and_runtime_failures_without_lea
             requests: Mutex::new(vec![]),
         };
         let error = YtDlpExtractor::new(&runner, &Resolver)
+            .with_dns(&PublicDns)
             .extract("https://media.example.org/watch")
             .await
             .unwrap_err();
@@ -426,16 +436,30 @@ async fn native_adapter_handles_a_large_json_response_and_literal_url_arguments(
         "{}",
         String::from_utf8_lossy(&compiled.stderr)
     );
-    struct NativeResolver(PathBuf);
-    impl ExecutableResolver for NativeResolver {
-        fn resolve(&self, _: Tool) -> Result<PathBuf, DependencyError> {
-            Ok(self.0.clone())
-        }
+    let copy = |name: &str| {
+        let target = directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(&executable, &target).unwrap();
+        target
+    };
+    let deno_path = copy("deno");
+    let node_path = copy("node");
+    for (deno, node) in [(false, false), (true, false), (false, true), (true, true)] {
+        let resolver = crate::dependencies::LocalExecutables {
+            paths: [
+                Some(executable.clone()),
+                None,
+                None,
+                deno.then(|| deno_path.clone()),
+                node.then(|| node_path.clone()),
+            ],
+            search_path: vec![],
+        };
+        let info = YtDlpExtractor::new(&TokioProcessRunner, &resolver)
+            .with_dns(&PublicDns)
+            .extract("https://media.example.org/watch?v=x&text=hello;%24(calc)")
+            .await
+            .unwrap();
+        assert_eq!(info.id, "sample-video");
+        assert_eq!(info.formats.len(), 3);
     }
-    let info = YtDlpExtractor::new(&TokioProcessRunner, &NativeResolver(executable))
-        .extract("https://media.example.org/watch?v=x&text=hello;%24(calc)")
-        .await
-        .unwrap();
-    assert_eq!(info.id, "sample-video");
-    assert_eq!(info.formats.len(), 3);
 }

@@ -61,12 +61,25 @@ describe("desktop workspace", () => {
   });
 
   it("checks dependencies only when settings opens and announces IPC errors", async () => {
-    vi.mocked(invoke).mockRejectedValueOnce(new Error("IPC unavailable"));
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_destination")
+        return {
+          path: null,
+          source: "default",
+          available: false,
+          freeBytes: null,
+          warning: null,
+          error: null,
+        };
+      throw new Error("IPC unavailable");
+    });
     render(Page);
     expect(invoke).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(await screen.findByRole("alert")).toBeTruthy();
-    expect(invoke).toHaveBeenCalledExactlyOnceWith("check_dependencies");
+    expect(invoke).toHaveBeenCalledWith("check_dependencies");
+    expect(invoke).toHaveBeenCalledWith("get_destination");
+    expect(invoke).toHaveBeenCalledTimes(2);
     expect(document.activeElement).toBe(
       screen.getByRole("heading", { name: "Settings", level: 1 }),
     );

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, expect, it, vi } from "vitest";
-import normalizedFixture from "../../src-tauri/tests/fixtures/media.normalized.json";
+import normalizedFixture from "../../src-tauri/tests/fixtures/media-preview.json";
 import {
   getMediaInfo,
   type MediaInfo,
@@ -13,7 +13,8 @@ beforeEach(() => {
 });
 
 it("accepts the same normalized contract checked by Rust and passes only the URL", async () => {
-  const fixture: MediaInfo = normalizedFixture;
+  // JSON imports widen string enums; Rust checks this complete shared fixture.
+  const fixture = normalizedFixture as MediaInfo;
   vi.mocked(invoke).mockResolvedValueOnce(fixture);
   const url = "https://media.example.org/watch?v=sample&list=ignored";
   expect(await getMediaInfo(url)).toEqual(fixture);

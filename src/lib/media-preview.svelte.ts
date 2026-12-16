@@ -3,6 +3,7 @@ import {
   type ExtractionErrorCode,
   type MediaInfo,
 } from "./media-info";
+import type { DownloadProfile, DownloadRequest } from "./download-profiles";
 
 export interface PreviewError {
   code: ExtractionErrorCode | "ipc_unavailable";
@@ -51,9 +52,24 @@ const errors: Record<PreviewError["code"], Omit<PreviewError, "code">> = {
       "Choose a public media URL. Login, cookies and private media are not supported.",
   },
   runtime_required: {
-    title: "Additional runtime required",
+    title: "JavaScript runtime required",
     message:
-      "Update yt-dlp and install its EJS solver and a supported JavaScript runtime. See the setup guide in the README.",
+      "Install Deno ≥ 2.3 (recommended) or Node ≥ 22, add its executable directory to PATH, and restart the app. You can also configure an absolute runtime path; see the README. pnpm is not required.",
+  },
+  runtime_unsupported: {
+    title: "JavaScript runtime unavailable or unsupported",
+    message:
+      "Install a stable Deno ≥ 2.3 or Node ≥ 22. Check executable permissions and PATH in Settings, then restart the app and retry.",
+  },
+  runtime_invalid_configuration: {
+    title: "Check your JavaScript runtime setup",
+    message:
+      "Fix MEDIA_DOWNLOADER_DENO_PATH or MEDIA_DOWNLOADER_NODE_PATH: use an absolute native executable file path, without quotes or shell scripts. Check file access or remove the override, then restart the app.",
+  },
+  ejs_required: {
+    title: "EJS challenge solver required",
+    message:
+      "Install or update the official yt-dlp executable (EJS included), or update the matching yt-dlp[default] Python package. EJS is separate from Deno/Node. No remote components are downloaded; see the README.",
   },
   network_error: {
     title: "Could not reach the media",
@@ -124,6 +140,7 @@ export function createMediaPreview() {
   let pending = $state(false);
   let revision = $state(0);
   let activeRevision = $state(0);
+  let selectedProfile = $state<DownloadProfile | null>(null);
 
   return {
     get url() {
@@ -134,6 +151,7 @@ export function createMediaPreview() {
       url = value;
       revision += 1;
       media = null;
+      selectedProfile = null;
       error = null;
     },
     get media() {
@@ -141,6 +159,20 @@ export function createMediaPreview() {
     },
     get error() {
       return error;
+    },
+    get selectedProfile() {
+      return selectedProfile;
+    },
+    selectProfile(profile: DownloadProfile) {
+      if (
+        media?.downloadChoices?.some(
+          (choice) => choice.profile === profile && choice.intent,
+        )
+      )
+        selectedProfile = profile;
+    },
+    get downloadRequest(): DownloadRequest | null {
+      return selectedProfile ? { profile: selectedProfile } : null;
     },
     get pending() {
       return pending;
@@ -151,6 +183,7 @@ export function createMediaPreview() {
     async analyze() {
       if (pending) return;
       media = null;
+      selectedProfile = null;
       error = null;
       const validated = validateInput(url);
       if (!validated) {
@@ -162,7 +195,12 @@ export function createMediaPreview() {
       pending = true;
       try {
         const result = await getMediaInfo(validated);
-        if (revision === requestRevision) media = result;
+        if (revision === requestRevision) {
+          media = result;
+          selectedProfile =
+            result.downloadChoices?.find((choice) => choice.intent)?.profile ??
+            null;
+        }
       } catch (failure: unknown) {
         if (revision === requestRevision) error = presentError(failure);
       } finally {

@@ -7,8 +7,8 @@
   "channel": "Fallback channel",
   "thumbnails": [
     { "url": "file:///private/path", "width": 2000 },
-    { "url": "https://media.example.org/small.jpg", "width": 320 },
-    { "url": "https://media.example.org/large.jpg", "width": 1280 }
+    { "url": "https://i.vimeocdn.com/small.jpg", "width": 320 },
+    { "url": "https://i.vimeocdn.com/large.jpg", "width": 1280 }
   ],
   "formats": [
     {

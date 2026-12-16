@@ -4,6 +4,7 @@
   import Button from "./ui/button/Button.svelte";
   import Icon from "./Icon.svelte";
   import MediaDetails from "./MediaDetails.svelte";
+  import type { DownloadProfile } from "$lib/download-profiles";
 
   let {
     media,
@@ -11,12 +12,16 @@
     error,
     changedWhilePending,
     onsettings,
+    selectedProfile,
+    onselect,
   }: {
     media: MediaInfo | null;
     pending: boolean;
     error: PreviewError | null;
     changedWhilePending: boolean;
     onsettings: () => void;
+    selectedProfile: DownloadProfile | null;
+    onselect: (profile: DownloadProfile) => void;
   } = $props();
 </script>
 
@@ -67,14 +72,14 @@
           </h3>
           <p class="mt-2 text-sm leading-relaxed">{error.message}</p>
         </div>
-        {#if ["missing_yt_dlp", "invalid_configuration", "permission_denied", "runtime_required"].includes(error.code)}
+        {#if ["missing_yt_dlp", "invalid_configuration", "permission_denied", "runtime_required", "runtime_unsupported", "runtime_invalid_configuration", "ejs_required"].includes(error.code)}
           <Button variant="secondary" class="mt-4" onclick={onsettings}
             >Open settings</Button
           >
         {/if}
       </div>
     {:else if media}
-      {#key media}<MediaDetails {media} />{/key}
+      {#key media}<MediaDetails {media} {selectedProfile} {onselect} />{/key}
     {:else}
       <div class="flex flex-col items-center px-5 py-5 text-center">
         <span

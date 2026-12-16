@@ -1,11 +1,12 @@
 use crate::{
     dependencies::{ErrorCode as DependencyErrorCode, ExecutableResolver, Tool},
     process::{ProcessError, ProcessRequest, ProcessRunner},
+    url_policy::{DnsResolver, SystemDns},
 };
 use serde::Serialize;
 use serde_json::Value;
-use std::{collections::HashSet, net::IpAddr, time::Duration};
-use url::{Host, Url};
+use std::{collections::HashSet, time::Duration};
+use url::Host;
 
 #[cfg(test)]
 mod tests;
@@ -26,6 +27,9 @@ pub(crate) enum ExtractionErrorCode {
     UnsupportedContent,
     AuthenticationRequired,
     RuntimeRequired,
+    RuntimeUnsupported,
+    RuntimeInvalidConfiguration,
+    EjsRequired,
     NetworkError,
     ExtractionFailed,
     InvalidMetadata,
@@ -38,7 +42,7 @@ pub(crate) struct ExtractionError {
 }
 
 impl ExtractionError {
-    fn new(code: ExtractionErrorCode, message: &str) -> Self {
+    pub(crate) fn new(code: ExtractionErrorCode, message: &str) -> Self {
         Self {
             code,
             message: message.into(),
@@ -55,6 +59,10 @@ pub(crate) struct MediaInfo {
     pub duration: Option<f64>,
     pub thumbnail: Option<String>,
     pub uploader: Option<String>,
+    pub is_live: bool,
+    pub has_drm: bool,
+    #[serde(skip)]
+    pub ambiguous_format_ids: HashSet<String>,
     pub formats: Vec<MediaFormat>,
 }
 
@@ -82,22 +90,76 @@ pub(crate) struct MediaFormat {
 
 /// The yt-dlp adapter owns command policy and normalization; execution and
 /// executable resolution remain replaceable for offline tests/future sidecars.
-pub(crate) struct YtDlpExtractor<'a, R, E> {
+pub(crate) struct YtDlpExtractor<'a, R, E, D = SystemDns> {
     runner: &'a R,
     resolver: &'a E,
+    dns: &'a D,
 }
 
 impl<'a, R: ProcessRunner, E: ExecutableResolver> YtDlpExtractor<'a, R, E> {
     pub fn new(runner: &'a R, resolver: &'a E) -> Self {
-        Self { runner, resolver }
+        Self {
+            runner,
+            resolver,
+            dns: &SystemDns,
+        }
+    }
+}
+
+impl<'a, R: ProcessRunner, E: ExecutableResolver, D: DnsResolver> YtDlpExtractor<'a, R, E, D> {
+    #[cfg(test)]
+    pub fn with_dns<N: DnsResolver>(self, dns: &'a N) -> YtDlpExtractor<'a, R, E, N> {
+        YtDlpExtractor {
+            runner: self.runner,
+            resolver: self.resolver,
+            dns,
+        }
     }
 
     pub async fn extract(&self, input: &str) -> Result<MediaInfo, ExtractionError> {
         let url = validate_url(input)?;
+        // Include runtime probing in the existing 30-second deadline.
+        tokio::time::timeout(EXTRACTION_TIMEOUT, self.extract_validated(url))
+            .await
+            .map_err(|_| process_error(ProcessError::Timeout))?
+    }
+
+    async fn extract_validated(&self, url: String) -> Result<MediaInfo, ExtractionError> {
+        let destination = crate::url_policy::media_url(&url).expect("already validated URL");
+        if let Some(Host::Domain(host)) = destination.host() {
+            let addresses = tokio::time::timeout(Duration::from_secs(3), self.dns.lookup(host, destination.port_or_known_default().unwrap()))
+                .await
+                .map_err(|_| ExtractionError::new(ExtractionErrorCode::NetworkError, "The initial media hostname lookup timed out. Check your network and retry."))?
+                .map_err(|_| ExtractionError::new(ExtractionErrorCode::NetworkError, "Could not resolve the initial media hostname. Check the public URL and your network."))?;
+            if addresses.is_empty() {
+                return Err(ExtractionError::new(ExtractionErrorCode::NetworkError, "The initial media hostname has no usable addresses. Check the public URL and your network."));
+            }
+            if addresses
+                .iter()
+                .any(|address| !crate::url_policy::public_ip(*address))
+            {
+                return Err(invalid_url());
+            }
+        }
+        self.run_metadata(url).await
+    }
+
+    // Localhost is permitted only by a Rust test entry point, never by IPC or
+    // production URL policy. It otherwise uses the real extraction adapter.
+    #[cfg(test)]
+    pub(crate) async fn extract_fixture(&self, input: &str) -> Result<MediaInfo, ExtractionError> {
+        let url = url::Url::parse(input).expect("HTTP fixture URL");
+        assert_eq!(url.scheme(), "http");
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        self.run_metadata(input.to_owned()).await
+    }
+
+    async fn run_metadata(&self, url: String) -> Result<MediaInfo, ExtractionError> {
         let program = self.resolver.resolve(Tool::YtDlp).map_err(|error| match error.code {
             DependencyErrorCode::NotFound => missing_tool(),
             _ => ExtractionError::new(ExtractionErrorCode::InvalidConfiguration, "Fix MEDIA_DOWNLOADER_YT_DLP_PATH: use an absolute native executable path, without surrounding quotes or shell scripts."),
         })?;
+        let runtime = crate::js_runtime::select_runtime(self.runner, self.resolver).await?;
         let mut args = [
             "--ignore-config",
             "--no-playlist",
@@ -106,8 +168,8 @@ impl<'a, R: ProcessRunner, E: ExecutableResolver> YtDlpExtractor<'a, R, E> {
             "--skip-download",
             "--no-cache-dir",
             "--no-plugin-dirs",
-            "--js-runtimes",
-            "node",
+            "--no-js-runtimes",
+            "--no-remote-components",
             "--no-progress",
             "--no-color",
             "--socket-timeout",
@@ -118,10 +180,13 @@ impl<'a, R: ProcessRunner, E: ExecutableResolver> YtDlpExtractor<'a, R, E> {
             "0",
             "--playlist-items",
             "1",
-            "--",
         ]
         .map(str::to_owned)
         .to_vec();
+        if let Some(argument) = runtime.argument {
+            args.extend(["--js-runtimes".into(), argument]);
+        }
+        args.push("--".into());
         args.push(url);
         let output = self
             .runner
@@ -134,6 +199,16 @@ impl<'a, R: ProcessRunner, E: ExecutableResolver> YtDlpExtractor<'a, R, E> {
             })
             .await
             .map_err(process_error)?;
+        // yt-dlp can exit successfully with missing challenge components and
+        // an incomplete format list. Do not silently present that as success.
+        if let Some(mut error) = javascript_error(&output.stderr) {
+            if error.code == ExtractionErrorCode::RuntimeRequired
+                && runtime.unavailable_code == ExtractionErrorCode::RuntimeUnsupported
+            {
+                error = unsupported_runtime();
+            }
+            return Err(error);
+        }
         if !output.success {
             return Err(command_error(&output.stderr));
         }
@@ -162,16 +237,6 @@ fn command_error(stderr: &[u8]) -> ExtractionError {
     let contains = |patterns: &[&str]| patterns.iter().any(|pattern| text.contains(pattern));
     // Do not expose raw tool diagnostics (which may contain signed URLs/tokens).
     if contains(&[
-        "javascript runtime",
-        "js runtime",
-        "yt-dlp-ejs",
-        "ejs challenge",
-        "ejs script",
-        "challenge solving",
-        "js challenge",
-    ]) {
-        ExtractionError::new(Code::RuntimeRequired, "This platform requires yt-dlp EJS and a supported JavaScript runtime. Update yt-dlp and follow its EJS installation guide.")
-    } else if contains(&[
         "sign in",
         "sign-in",
         "login",
@@ -219,72 +284,68 @@ fn command_error(stderr: &[u8]) -> ExtractionError {
     }
 }
 
+fn unsupported_runtime() -> ExtractionError {
+    ExtractionError::new(ExtractionErrorCode::RuntimeUnsupported,
+        "No usable supported JavaScript runtime was found. Install a stable Deno >= 2.3 (recommended) or Node >= 22, check executable permissions/PATH, and restart the app. pnpm is not required.")
+}
+
+fn javascript_error(stderr: &[u8]) -> Option<ExtractionError> {
+    let text = String::from_utf8_lossy(stderr).to_lowercase();
+    let contains = |patterns: &[&str]| patterns.iter().any(|pattern| text.contains(pattern));
+    // Specific component failures take priority over generic runtime guidance
+    // appended by yt-dlp. Never echo diagnostics, paths, URLs or tokens.
+    let ejs_failure = text.lines().any(|line| {
+        let contains = |patterns: &[&str]| patterns.iter().any(|pattern| line.contains(pattern));
+        contains(&[
+            "no usable challenge solver",
+            "yt-dlp-ejs is not installed",
+            "yt-dlp-ejs not installed",
+            "no ejs",
+            "missing ejs",
+            "challenge solver script distribution is missing",
+            "remote component challenge solver script",
+            "remote components npm package",
+        ]) || (contains(&["challenge solver", "yt-dlp-ejs"])
+            && contains(&[
+                "not supported",
+                "hash mismatch",
+                "failed to load",
+                "failed to read builtin",
+            ]))
+    });
+    if ejs_failure {
+        Some(ExtractionError::new(ExtractionErrorCode::EjsRequired,
+            "yt-dlp's EJS challenge solver is missing, outdated or unreadable. Install/update an official yt-dlp executable (EJS included), or update the matching yt-dlp[default] Python package. The app never downloads remote components."))
+    } else if contains(&[
+        "no supported javascript runtime",
+        "javascript runtime could not be found",
+        "no javascript runtime",
+        "no js runtime",
+    ]) {
+        Some(ExtractionError::new(ExtractionErrorCode::RuntimeRequired,
+            "Install Deno >= 2.3 (recommended) or Node >= 22 and add its native executable directory to PATH, or configure MEDIA_DOWNLOADER_DENO_PATH / MEDIA_DOWNLOADER_NODE_PATH. Restart the app; pnpm is not required."))
+    } else if contains(&[
+        "unsupported javascript runtime",
+        "javascript runtime version is not supported",
+    ]) {
+        Some(unsupported_runtime())
+    } else if contains(&["challenge solving failed", "signature solving failed"]) {
+        Some(ExtractionError::new(ExtractionErrorCode::ExtractionFailed,
+            "JavaScript challenge solving failed. Update yt-dlp and its matching EJS components, check Deno >= 2.3 or Node >= 22, and retry. Remote component downloads are disabled."))
+    } else {
+        None
+    }
+}
+
+fn invalid_url() -> ExtractionError {
+    ExtractionError::new(ExtractionErrorCode::InvalidUrl, "Enter one public HTTP or HTTPS media URL, without credentials or local/private destinations.")
+}
+
 fn validate_url(input: &str) -> Result<String, ExtractionError> {
-    let invalid = || {
-        ExtractionError::new(ExtractionErrorCode::InvalidUrl, "Enter one public HTTP or HTTPS media URL, without credentials or local/private addresses.")
-    };
-    if input.len() > 4096 || input.chars().any(char::is_control) {
-        return Err(invalid());
-    }
-    let input = input.trim();
-    let (scheme, authority) = input.split_once("://").ok_or_else(invalid)?;
-    if input.chars().any(char::is_whitespace)
-        || input.contains('\\')
-        || !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        || authority.starts_with('/')
-        || authority.is_empty()
-    {
-        return Err(invalid());
-    }
-    let url = Url::parse(input).map_err(|_| invalid())?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port() == Some(0)
-    {
-        return Err(invalid());
-    }
-    match url.host().ok_or_else(invalid)? {
-        Host::Domain(host)
-            if host.trim_end_matches('.') == "localhost"
-                || host.trim_end_matches('.') == "localhost.localdomain"
-                || host.trim_end_matches('.').ends_with(".localhost")
-                || host.trim_end_matches('.').ends_with(".local")
-                || !host.trim_end_matches('.').contains('.') =>
-        {
-            return Err(invalid())
-        }
-        Host::Ipv4(ip) if !public_ip(IpAddr::V4(ip)) => return Err(invalid()),
-        Host::Ipv6(ip) if !public_ip(IpAddr::V6(ip)) => return Err(invalid()),
-        _ => (),
-    }
-    Ok(url.to_string())
+    crate::url_policy::media_url(input)
+        .map(|url| url.to_string())
+        .ok_or_else(invalid_url)
 }
-
-fn public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            !ip.is_private()
-                && !ip.is_loopback()
-                && !ip.is_link_local()
-                && !ip.is_unspecified()
-                && !ip.is_broadcast()
-                && !ip.is_multicast()
-                && ip.octets()[0] != 0
-        }
-        IpAddr::V6(ip) => ip
-            .to_ipv4_mapped()
-            .map(|ip| public_ip(IpAddr::V4(ip)))
-            .unwrap_or(
-                !ip.is_loopback()
-                    && !ip.is_unspecified()
-                    && !ip.is_unicast_link_local()
-                    && !ip.is_unique_local()
-                    && !ip.is_multicast(),
-            ),
-    }
-}
-
 fn text(value: &Value, field: &str) -> Option<String> {
     value
         .get(field)?
@@ -313,12 +374,7 @@ fn integer(value: &Value, field: &str) -> Option<u32> {
 
 fn image_url(value: &Value, field: &str) -> Option<String> {
     let text = text(value, field)?;
-    let url = Url::parse(&text).ok()?;
-    (matches!(url.scheme(), "http" | "https")
-        && url.host().is_some()
-        && url.username().is_empty()
-        && url.password().is_none())
-    .then(|| url.to_string())
+    crate::url_policy::thumbnail_url(&text)
 }
 
 fn codec(value: &Value, field: &str) -> (Option<String>, Option<bool>) {
@@ -330,8 +386,16 @@ fn codec(value: &Value, field: &str) -> (Option<String>, Option<bool>) {
 }
 
 fn normalize_format(format: &Value) -> Option<MediaFormat> {
+    if format
+        .get("format_id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.trim() != id || id.chars().any(char::is_control))
+    {
+        return None;
+    }
     let format_id = identifier(format, "format_id")?;
     if format.get("has_drm").and_then(Value::as_bool) == Some(true)
+        || format.get("is_live").and_then(Value::as_bool) == Some(true)
         || text(format, "protocol").as_deref() == Some("mhtml")
         || text(format, "vcodec").as_deref() == Some("images")
     {
@@ -359,7 +423,7 @@ fn normalize_format(format: &Value) -> Option<MediaFormat> {
     })
 }
 
-fn normalize_metadata(bytes: &[u8]) -> Result<MediaInfo, ExtractionError> {
+pub(crate) fn normalize_metadata(bytes: &[u8]) -> Result<MediaInfo, ExtractionError> {
     let invalid = || {
         ExtractionError::new(
             ExtractionErrorCode::InvalidMetadata,
@@ -386,10 +450,19 @@ fn normalize_metadata(bytes: &[u8]) -> Result<MediaInfo, ExtractionError> {
     let id = identifier(&value, "id").ok_or_else(invalid)?;
     let mut formats = Vec::new();
     let mut seen = HashSet::new();
+    let mut kept = HashSet::new();
+    let mut ambiguous_format_ids = HashSet::new();
     if let Some(raw) = value.get("formats").filter(|value| !value.is_null()) {
         for format in raw.as_array().ok_or_else(invalid)? {
+            // Repeated IDs cannot safely identify a unique output stream, even
+            // when one duplicate is DRM-protected or otherwise filtered out.
+            if let Some(id) = identifier(format, "format_id") {
+                if !seen.insert(id.clone()) {
+                    ambiguous_format_ids.insert(id);
+                }
+            }
             if let Some(format) = normalize_format(format) {
-                if seen.insert(format.format_id.clone()) {
+                if kept.insert(format.format_id.clone()) {
                     formats.push(format);
                 }
             }
@@ -419,6 +492,32 @@ fn normalize_metadata(bytes: &[u8]) -> Result<MediaInfo, ExtractionError> {
         duration: number(&value, "duration"),
         thumbnail,
         uploader: text(&value, "uploader").or_else(|| text(&value, "channel")),
+        is_live: value.get("is_live").and_then(Value::as_bool) == Some(true)
+            || value.get("is_upcoming").and_then(Value::as_bool) == Some(true)
+            || matches!(
+                text(&value, "live_status").as_deref(),
+                Some("is_live" | "is_upcoming" | "post_live")
+            )
+            || (formats.is_empty()
+                && value
+                    .get("formats")
+                    .and_then(Value::as_array)
+                    .is_some_and(|raw| {
+                        raw.iter().any(|format| {
+                            format.get("is_live").and_then(Value::as_bool) == Some(true)
+                        })
+                    })),
+        has_drm: value.get("has_drm").and_then(Value::as_bool) == Some(true)
+            || (formats.is_empty()
+                && value
+                    .get("formats")
+                    .and_then(Value::as_array)
+                    .is_some_and(|raw| {
+                        raw.iter().any(|format| {
+                            format.get("has_drm").and_then(Value::as_bool) == Some(true)
+                        })
+                    })),
+        ambiguous_format_ids,
         formats,
     })
 }

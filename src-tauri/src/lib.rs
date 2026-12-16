@@ -1,15 +1,53 @@
 mod dependencies;
+pub mod destinations;
+mod download_profiles;
+mod downloads;
 mod extractor;
+mod js_runtime;
 mod process;
+mod security;
+mod url_policy;
 
 #[tauri::command]
-async fn get_media_info(url: String) -> Result<extractor::MediaInfo, extractor::ExtractionError> {
-    extractor::YtDlpExtractor::new(
-        &process::TokioProcessRunner,
-        &dependencies::LocalExecutables::from_environment(),
-    )
-    .extract(&url)
-    .await
+async fn get_media_info(url: String) -> Result<MediaPreviewInfo, extractor::ExtractionError> {
+    let analysis = async {
+        let runner = process::TokioProcessRunner;
+        let resolver = dependencies::LocalExecutables::from_environment();
+        let info = extractor::YtDlpExtractor::new(&runner, &resolver)
+            .extract(&url)
+            .await?;
+        let support = if info.formats.is_empty() || info.is_live || info.has_drm {
+            download_profiles::ProcessingSupport::default()
+        } else {
+            download_profiles::ProcessingSupport::detect(&runner, &resolver).await
+        };
+        Ok(MediaPreviewInfo::new(info, &support))
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), analysis)
+        .await
+        .map_err(|_| {
+            extractor::ExtractionError::new(
+                extractor::ExtractionErrorCode::Timeout,
+                "Media analysis and output checks exceeded 30 seconds. Check your tools and network, then retry.",
+            )
+        })?
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MediaPreviewInfo {
+    #[serde(flatten)]
+    media: extractor::MediaInfo,
+    download_choices: Vec<download_profiles::DownloadChoice>,
+}
+
+impl MediaPreviewInfo {
+    fn new(media: extractor::MediaInfo, support: &download_profiles::ProcessingSupport) -> Self {
+        Self {
+            download_choices: download_profiles::choices(&media, support),
+            media,
+        }
+    }
 }
 
 #[tauri::command]
@@ -21,10 +59,15 @@ async fn check_dependencies() -> Vec<dependencies::DependencyStatus> {
     .await
 }
 
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
+fn open_help<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    topic: security::HelpTopic,
+) -> Result<(), &'static str> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(topic.url(), None::<&str>)
+        .map_err(|_| "Could not open the setup guide in your browser.")
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -36,36 +79,34 @@ pub fn run() {
 
 fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder
-        .plugin(tauri_plugin_opener::init())
+        .manage(downloads::DownloadManager::default())
+        .manage(std::sync::Arc::new(
+            destinations::DestinationManager::default(),
+        ))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
+        .setup(|app| {
+            security::create_main_window(app)?;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
-            greet,
+            open_help,
             check_dependencies,
-            get_media_info
+            get_media_info,
+            destinations::get_destination,
+            destinations::choose_destination,
+            destinations::use_default_destination,
+            downloads::create_download,
+            downloads::get_download_status
         ])
 }
 
 #[cfg(test)]
 mod tests {
-    use super::greet;
-
-    #[test]
-    fn greets_a_name() {
-        assert_eq!(greet("Ada"), "Hello, Ada! You've been greeted from Rust!");
-    }
-
-    #[test]
-    fn greets_an_empty_name() {
-        assert_eq!(greet(""), "Hello, ! You've been greeted from Rust!");
-    }
-
-    #[test]
-    fn preserves_unicode_names() {
-        assert_eq!(
-            greet("Élodie 世界"),
-            "Hello, Élodie 世界! You've been greeted from Rust!"
-        );
-    }
-
     #[test]
     fn dependency_command_is_registered_and_returns_typed_ipc_statuses() {
         let app = super::configure_builder(tauri::test::mock_builder())
@@ -96,8 +137,11 @@ mod tests {
         .deserialize::<serde_json::Value>()
         .unwrap();
         let statuses = response.as_array().unwrap();
-        assert_eq!(statuses.len(), 3);
-        for (status, tool) in statuses.iter().zip(["yt-dlp", "ffmpeg", "ffprobe"]) {
+        assert_eq!(statuses.len(), 5);
+        for (status, tool) in statuses
+            .iter()
+            .zip(["yt-dlp", "ffmpeg", "ffprobe", "deno", "node"])
+        {
             assert_eq!(status["tool"], tool);
             if status["available"].as_bool().unwrap() {
                 assert!(status["version"].is_string());
@@ -160,6 +204,18 @@ mod tests {
         for format in formats {
             assert!(format["formatId"].is_string());
             assert!(format.get("format_id").is_none());
+        }
+        let choices = response["downloadChoices"]
+            .as_array()
+            .expect("typed output choices");
+        assert_eq!(choices.len(), 4);
+        assert!(
+            choices.iter().any(|choice| choice["intent"].is_object()),
+            "expected a selectable source output"
+        );
+        for choice in choices {
+            assert!(choice["profile"].is_string());
+            assert!(choice["intent"].is_object() || choice["error"]["message"].is_string());
         }
         println!(
             "IPC metadata: title={}, duration={} seconds, formats={}",

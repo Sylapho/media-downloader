@@ -1,7 +1,17 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window",
+  "description": "Typed media, tool checks, fixed help links and native destination selection in the local main window",
+  "local": true,
   "windows": ["main"],
-  "permissions": ["core:default", "opener:default"]
+  "permissions": [
+    "allow-get-media-info",
+    "allow-check-dependencies",
+    "allow-open-help",
+    "allow-get-destination",
+    "allow-choose-destination",
+    "allow-use-default-destination",
+    "allow-create-download",
+    "allow-get-download-status"
+  ]
 }

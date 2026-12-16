@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export type Tool = "yt-dlp" | "ffmpeg" | "ffprobe";
+export type Tool = "yt-dlp" | "ffmpeg" | "ffprobe" | "deno" | "node";
 export type DependencyErrorCode =
   | "not_found"
   | "permission_denied"

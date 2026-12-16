@@ -3,11 +3,36 @@
   import { createDependencyCheck } from "./dependency-check.svelte";
   import Button from "$lib/components/ui/button/Button.svelte";
   import Icon from "$lib/components/Icon.svelte";
+  import { openHelp } from "./help";
 
   const model = createDependencyCheck();
   let statuses = $derived(model.statuses);
   let checking = $derived(model.checking);
   let error = $derived(model.error);
+  let helpError = $state("");
+  async function help(event: MouseEvent, topic: "yt_dlp" | "ffmpeg") {
+    event.preventDefault();
+    helpError = "";
+    try {
+      await openHelp(topic);
+    } catch {
+      helpError =
+        "Could not open the setup guide. See the README for installation instructions.";
+    }
+  }
+  const isRuntime = (tool: string) => tool === "deno" || tool === "node";
+  let hasRuntime = $derived(
+    statuses.some((status) => isRuntime(status.tool) && status.available),
+  );
+  let issues = $derived(
+    statuses.filter(
+      (status) =>
+        !status.available &&
+        (!isRuntime(status.tool) ||
+          !hasRuntime ||
+          status.error?.code === "invalid_configuration"),
+    ),
+  );
 
   onMount(() => {
     void model.check();
@@ -27,6 +52,9 @@
   </div>
   <p class="mt-3 text-xs leading-relaxed text-muted-foreground">
     Required: yt-dlp ≥ 2024.01.01, FFmpeg and ffprobe ≥ 6.0 (numbered releases).
+    JavaScript platforms such as YouTube also need EJS and one runtime: Deno ≥
+    2.3 (preferred) or Node ≥ 22. An unavailable alternative does not block
+    analysis.
   </p>
   <div aria-live="polite" class="mt-4">
     {#if checking}
@@ -79,7 +107,7 @@
           {/each}
         </tbody>
       </table>
-      {#each statuses.filter((status) => !status.available) as status (status.tool)}
+      {#each issues as status (status.tool)}
         <p
           class="mt-3 rounded-lg border border-destructive/30 p-3 text-sm leading-relaxed [overflow-wrap:anywhere]"
         >
@@ -87,25 +115,32 @@
           {status.error?.message ?? "Install the tool and check again."}
         </p>
       {/each}
-      {#if statuses.some((status) => !status.available)}
+      {#if issues.length > 0}
         <p class="mt-4 text-xs leading-relaxed text-muted-foreground">
-          Install <a
+          Install
+          <a
             href="https://github.com/yt-dlp/yt-dlp#installation"
-            target="_blank"
+            onclick={(event) => help(event, "yt_dlp")}
             class="rounded-sm text-primary underline underline-offset-4"
             rel="noreferrer">yt-dlp</a
           >
           and a
           <a
             href="https://ffmpeg.org/download.html"
-            target="_blank"
+            onclick={(event) => help(event, "ffmpeg")}
             class="rounded-sm text-primary underline underline-offset-4"
             rel="noreferrer">FFmpeg package</a
-          > containing both ffmpeg and ffprobe. On Windows, add their executable folders
+          >
+          containing both ffmpeg and ffprobe. On Windows, add their executable folders
           to PATH and restart the app, or configure absolute paths as described in
-          the README. Nothing is downloaded automatically.
+          the README. Nothing is downloaded automatically. For JavaScript media, install
+          Deno or Node and the matching EJS solver; official yt-dlp executables include
+          EJS. pnpm is only a development tool.
         </p>
       {/if}
+      {#if helpError}<p role="alert" class="mt-3 text-sm text-destructive">
+          {helpError}
+        </p>{/if}
     {:else}
       <p
         role="status"

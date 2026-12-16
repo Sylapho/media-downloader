@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { DownloadChoice } from "./download-profiles";
 
 export interface MediaFormat {
   formatId: string;
@@ -26,7 +27,10 @@ export interface MediaInfo {
   duration: number | null;
   thumbnail: string | null;
   uploader: string | null;
+  isLive: boolean;
+  hasDrm: boolean;
   formats: MediaFormat[];
+  downloadChoices: DownloadChoice[];
 }
 
 export type ExtractionErrorCode =
@@ -39,6 +43,9 @@ export type ExtractionErrorCode =
   | "unsupported_content"
   | "authentication_required"
   | "runtime_required"
+  | "runtime_unsupported"
+  | "runtime_invalid_configuration"
+  | "ejs_required"
   | "network_error"
   | "extraction_failed"
   | "invalid_metadata";

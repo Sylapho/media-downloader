@@ -1,5 +1,15 @@
 fn main() {
-    let mut attributes = tauri_build::Attributes::new();
+    let mut attributes =
+        tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&[
+            "get_media_info",
+            "check_dependencies",
+            "open_help",
+            "get_destination",
+            "choose_destination",
+            "use_default_destination",
+            "create_download",
+            "get_download_status",
+        ]));
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
     {

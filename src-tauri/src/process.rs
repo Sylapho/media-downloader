@@ -1,6 +1,14 @@
 use std::{future::Future, io, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
+pub(crate) fn native_command(program: &std::path::Path) -> Command {
+    let mut command = Command::new(program);
+    command.stdin(Stdio::null()).kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    command
+}
+
 pub(crate) struct ProcessRequest {
     pub program: PathBuf,
     pub args: Vec<String>,
@@ -60,16 +68,11 @@ async fn read_bounded(
 
 impl ProcessRunner for TokioProcessRunner {
     async fn run(&self, request: ProcessRequest) -> Result<ProcessOutput, ProcessError> {
-        let mut command = Command::new(request.program);
+        let mut command = native_command(&request.program);
         command
             .args(request.args)
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        // Avoid flashing console windows when inspecting native Windows tools.
-        #[cfg(windows)]
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            .stderr(Stdio::piped());
 
         let mut child = command.spawn().map_err(io_error)?;
         let stdout = child

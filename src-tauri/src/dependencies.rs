@@ -13,6 +13,8 @@ pub(crate) enum Tool {
     YtDlp,
     Ffmpeg,
     Ffprobe,
+    Deno,
+    Node,
 }
 
 impl Tool {
@@ -21,6 +23,8 @@ impl Tool {
             Self::YtDlp => "yt-dlp",
             Self::Ffmpeg => "ffmpeg",
             Self::Ffprobe => "ffprobe",
+            Self::Deno => "deno",
+            Self::Node => "node",
         }
     }
 
@@ -29,12 +33,14 @@ impl Tool {
             Self::YtDlp => "MEDIA_DOWNLOADER_YT_DLP_PATH",
             Self::Ffmpeg => "MEDIA_DOWNLOADER_FFMPEG_PATH",
             Self::Ffprobe => "MEDIA_DOWNLOADER_FFPROBE_PATH",
+            Self::Deno => "MEDIA_DOWNLOADER_DENO_PATH",
+            Self::Node => "MEDIA_DOWNLOADER_NODE_PATH",
         }
     }
 
     fn args(self) -> &'static [&'static str] {
         match self {
-            Self::YtDlp => &["--version"],
+            Self::YtDlp | Self::Deno | Self::Node => &["--version"],
             _ => &["-version"],
         }
     }
@@ -42,7 +48,23 @@ impl Tool {
     fn requirement(self) -> &'static str {
         match self {
             Self::YtDlp => "yt-dlp >= 2024.01.01",
+            Self::Deno => "Deno >= 2.3.0 (recommended JavaScript runtime)",
+            Self::Node => "Node >= 22.0.0 (alternative JavaScript runtime)",
             _ => "FFmpeg/ffprobe >= 6.0 (numbered release)",
+        }
+    }
+
+    pub fn is_runtime(self) -> bool {
+        matches!(self, Self::Deno | Self::Node)
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::YtDlp => 0,
+            Self::Ffmpeg => 1,
+            Self::Ffprobe => 2,
+            Self::Deno => 3,
+            Self::Node => 4,
         }
     }
 }
@@ -79,18 +101,27 @@ pub(crate) struct DependencyStatus {
 // implement this interface without changing version checks or the IPC contract.
 pub(crate) trait ExecutableResolver: Sync {
     fn resolve(&self, tool: Tool) -> Result<PathBuf, DependencyError>;
+    fn is_configured(&self, _tool: Tool) -> bool {
+        false
+    }
 }
 
 pub(crate) struct LocalExecutables {
-    paths: [Option<PathBuf>; 3],
-    search_path: Vec<PathBuf>,
+    pub(super) paths: [Option<PathBuf>; 5],
+    pub(super) search_path: Vec<PathBuf>,
 }
 
 impl LocalExecutables {
     pub fn from_environment() -> Self {
         Self {
-            paths: [Tool::YtDlp, Tool::Ffmpeg, Tool::Ffprobe]
-                .map(|tool| std::env::var_os(tool.environment_variable()).map(PathBuf::from)),
+            paths: [
+                Tool::YtDlp,
+                Tool::Ffmpeg,
+                Tool::Ffprobe,
+                Tool::Deno,
+                Tool::Node,
+            ]
+            .map(|tool| std::env::var_os(tool.environment_variable()).map(PathBuf::from)),
             search_path: std::env::var_os("PATH")
                 .map(|path| std::env::split_paths(&path).collect())
                 .unwrap_or_default(),
@@ -99,17 +130,26 @@ impl LocalExecutables {
 }
 
 impl ExecutableResolver for LocalExecutables {
+    fn is_configured(&self, tool: Tool) -> bool {
+        self.paths[tool.index()].is_some()
+    }
+
     fn resolve(&self, tool: Tool) -> Result<PathBuf, DependencyError> {
-        let index = match tool {
-            Tool::YtDlp => 0,
-            Tool::Ffmpeg => 1,
-            Tool::Ffprobe => 2,
-        };
+        let index = tool.index();
         if let Some(path) = &self.paths[index] {
             let shell_script = path.extension().is_some_and(|extension| {
                 extension.eq_ignore_ascii_case("bat") || extension.eq_ignore_ascii_case("cmd")
             });
-            if !path.is_absolute() || shell_script {
+            let non_native_runtime = tool.is_runtime()
+                && cfg!(windows)
+                && !path
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+            if !path.is_absolute()
+                || shell_script
+                || non_native_runtime
+                || (tool.is_runtime() && path.is_dir())
+            {
                 return Err(DependencyError { code: ErrorCode::InvalidConfiguration, message: format!("{} must be an absolute executable file path without surrounding quotes; .bat/.cmd shell scripts are not supported.", tool.environment_variable()) });
             }
             return Ok(path.clone());
@@ -138,12 +178,14 @@ pub(crate) async fn check_dependencies(
     runner: &impl ProcessRunner,
     resolver: &impl ExecutableResolver,
 ) -> Vec<DependencyStatus> {
-    let (yt_dlp, ffmpeg, ffprobe) = tokio::join!(
+    let (yt_dlp, ffmpeg, ffprobe, deno, node) = tokio::join!(
         check_tool(Tool::YtDlp, runner, resolver),
         check_tool(Tool::Ffmpeg, runner, resolver),
         check_tool(Tool::Ffprobe, runner, resolver),
+        check_tool(Tool::Deno, runner, resolver),
+        check_tool(Tool::Node, runner, resolver),
     );
-    vec![yt_dlp, ffmpeg, ffprobe]
+    vec![yt_dlp, ffmpeg, ffprobe, deno, node]
 }
 
 fn failure(tool: Tool, version: Option<String>, code: ErrorCode, detail: &str) -> DependencyStatus {
@@ -152,7 +194,7 @@ fn failure(tool: Tool, version: Option<String>, code: ErrorCode, detail: &str) -
     }) }
 }
 
-async fn check_tool(
+pub(crate) async fn check_tool(
     tool: Tool,
     runner: &impl ProcessRunner,
     resolver: &impl ExecutableResolver,
@@ -176,7 +218,7 @@ async fn check_tool(
             let (code, detail) = match error {
                 ProcessError::NotFound => (ErrorCode::NotFound, "Executable not found.".to_string()),
                 ProcessError::PermissionDenied => (ErrorCode::PermissionDenied, "Permission denied. Check executable access permissions.".to_string()),
-                ProcessError::Failed(detail) => (ErrorCode::SpawnFailed, format!("Could not run executable: {detail}")),
+                ProcessError::Failed(_) => (ErrorCode::SpawnFailed, "Could not run executable. Check or replace the executable.".to_string()),
                 ProcessError::Timeout => (ErrorCode::Timeout, "Version check timed out after 5 seconds. Check or replace the executable.".to_string()),
                 ProcessError::OutputLimit => (ErrorCode::OutputLimit, "Version output exceeded the 16 KiB safety limit. Check or replace the executable.".to_string()),
             };
@@ -184,17 +226,12 @@ async fn check_tool(
         }
     };
     if !output.success {
-        // Limit diagnostics further so a broken executable cannot flood the UI.
-        let diagnostic = String::from_utf8_lossy(&output.stderr)
-            .chars()
-            .filter(|c| !c.is_control() || *c == ' ')
-            .take(300)
-            .collect::<String>();
+        // Version diagnostics can contain paths/secrets; never send them to IPC.
         return failure(
             tool,
             None,
             ErrorCode::NonZeroExit,
-            &format!("Version command failed. {diagnostic}"),
+            "Version command failed. Check or replace the executable.",
         );
     }
     let text = match std::str::from_utf8(&output.stdout) {
@@ -211,7 +248,7 @@ async fn check_tool(
     let Some((version, supported)) = parse_version(tool, text) else {
         // Preserve a genuine FFmpeg banner's version even if an unnumbered
         // snapshot cannot establish the supported minimum.
-        let detected = if tool == Tool::YtDlp {
+        let detected = if tool == Tool::YtDlp || tool.is_runtime() {
             None
         } else {
             banner_version(tool, text).map(str::to_owned)
@@ -245,6 +282,33 @@ fn banner_version(tool: Tool, text: &str) -> Option<&str> {
 
 fn parse_version(tool: Tool, text: &str) -> Option<(String, bool)> {
     let line = text.lines().find(|line| !line.trim().is_empty())?.trim();
+    if tool.is_runtime() {
+        let version = match tool {
+            Tool::Deno => line.strip_prefix("deno ")?.split_whitespace().next()?,
+            Tool::Node => line.strip_prefix('v')?,
+            _ => unreachable!(),
+        };
+        // Stable numeric releases only; reject pre-releases and incidental text.
+        let parts = version
+            .split('.')
+            .map(|part| {
+                if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+                    None
+                } else {
+                    part.parse::<u32>().ok()
+                }
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let [major, minor, patch] = parts.as_slice() else {
+            return None;
+        };
+        let minimum = if tool == Tool::Deno {
+            (2, 3, 0)
+        } else {
+            (22, 0, 0)
+        };
+        return Some((version.into(), (*major, *minor, *patch) >= minimum));
+    }
     if tool == Tool::YtDlp {
         if line.split_whitespace().count() != 1 {
             return None;

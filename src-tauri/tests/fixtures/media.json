@@ -3,7 +3,7 @@
   "id": "sample-video",
   "title": " Demo — 世界 ",
   "duration": 125.5,
-  "thumbnail": "https://media.example.org/cover.jpg",
+  "thumbnail": "https://i.ytimg.com/cover.jpg",
   "uploader": "Open film studio",
   "webpage_url": "https://media.example.org/watch?v=sample-video",
   "formats": [
