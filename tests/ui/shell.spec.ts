@@ -241,3 +241,72 @@ test("idle shell stays dark and does not invoke IPC, fetch media, animate or pol
   expect(errors).toEqual([]);
   await page.screenshot({ path: "test-results/workspace-800x600.png" });
 });
+
+for (const viewport of [
+  { width: 800, height: 600 },
+  { width: 320, height: 640 },
+]) {
+  test(`French interface fits ${viewport.width}×${viewport.height} and persists`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.addInitScript((media) => {
+      if (!localStorage.getItem("media-downloader.locale"))
+        localStorage.setItem("media-downloader.locale", "fr");
+      Object.defineProperty(window, "__TAURI_INTERNALS__", {
+        value: {
+          invoke: async (command: string) =>
+            command === "get_media_info"
+              ? media
+              : command === "get_destination"
+                ? {
+                    path: "C:\\Users\\Test\\Téléchargements",
+                    source: "default",
+                    available: true,
+                    freeBytes: 1024 ** 3,
+                    warning: null,
+                    error: null,
+                  }
+                : [
+                    {
+                      tool: "ffprobe",
+                      available: false,
+                      version: null,
+                      error: { code: "not_found", message: "Rust detail." },
+                    },
+                  ],
+        },
+      });
+    }, mediaFixture);
+    await page.goto("/");
+    await expect(page.locator("html")).toHaveAttribute("lang", "fr");
+    await expect(
+      page.getByRole("heading", { name: "Ajoutez votre prochain média" }),
+    ).toBeVisible();
+    await page.getByRole("textbox").fill("https://media.example.org/watch");
+    await page.getByRole("textbox").press("Enter");
+    await expect(
+      page.getByRole("table", { name: "Formats sources disponibles" }),
+    ).toBeVisible();
+    await assertNoHorizontalClipping(page);
+    await page.getByRole("button", { name: "Paramètres", exact: true }).click();
+    await expect(page.getByText(/MEDIA_DOWNLOADER_FFPROBE_PATH/)).toBeVisible();
+    await assertNoHorizontalClipping(page);
+    if (viewport.width === 800)
+      await page.screenshot({
+        path: "test-results/settings-fr-800x600.png",
+        fullPage: true,
+      });
+    await page.getByText("English", { exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: "Settings", level: 1 }),
+    ).toBeVisible();
+    await page.reload();
+    await expect(
+      page.getByRole("heading", { name: "Add your next media" }),
+    ).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+}

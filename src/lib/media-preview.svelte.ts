@@ -4,94 +4,45 @@ import {
   type MediaInfo,
 } from "./media-info";
 import type { DownloadProfile, DownloadRequest } from "./download-profiles";
+import { t } from "./i18n.svelte";
 
 export interface PreviewError {
   code: ExtractionErrorCode | "ipc_unavailable";
-  title: string;
-  message: string;
+  readonly title: string;
+  readonly message: string;
 }
 
-const errors: Record<PreviewError["code"], Omit<PreviewError, "code">> = {
-  invalid_url: {
-    title: "Check the media URL",
-    message:
-      "Enter one public HTTP or HTTPS media URL without credentials or local/private addresses.",
-  },
-  missing_yt_dlp: {
-    title: "yt-dlp is missing",
-    message:
-      "Install a current yt-dlp release, then open Settings to check its availability and try again.",
-  },
-  invalid_configuration: {
-    title: "Check your yt-dlp setup",
-    message:
-      "Open Settings and check the configured executable path. It must point to a native yt-dlp executable.",
-  },
-  permission_denied: {
-    title: "yt-dlp cannot run",
-    message:
-      "Check executable permissions and your yt-dlp setup in Settings, then try again.",
-  },
-  timeout: {
-    title: "Analysis timed out",
-    message:
-      "The metadata request took too long. Check your connection and try again, or choose another public media URL.",
-  },
-  output_limit: {
-    title: "Too much metadata returned",
-    message: "Choose a single media URL and update yt-dlp before trying again.",
-  },
-  unsupported_content: {
-    title: "Media unavailable",
-    message:
-      "This media or URL is unsupported or unavailable. Check the link and choose a public single media item.",
-  },
-  authentication_required: {
-    title: "This media requires access",
-    message:
-      "Choose a public media URL. Login, cookies and private media are not supported.",
-  },
-  runtime_required: {
-    title: "JavaScript runtime required",
-    message:
-      "Install Deno ≥ 2.3 (recommended) or Node ≥ 22, add its executable directory to PATH, and restart the app. You can also configure an absolute runtime path; see the README. pnpm is not required.",
-  },
-  runtime_unsupported: {
-    title: "JavaScript runtime unavailable or unsupported",
-    message:
-      "Install a stable Deno ≥ 2.3 or Node ≥ 22. Check executable permissions and PATH in Settings, then restart the app and retry.",
-  },
-  runtime_invalid_configuration: {
-    title: "Check your JavaScript runtime setup",
-    message:
-      "Fix MEDIA_DOWNLOADER_DENO_PATH or MEDIA_DOWNLOADER_NODE_PATH: use an absolute native executable file path, without quotes or shell scripts. Check file access or remove the override, then restart the app.",
-  },
-  ejs_required: {
-    title: "EJS challenge solver required",
-    message:
-      "Install or update the official yt-dlp executable (EJS included), or update the matching yt-dlp[default] Python package. EJS is separate from Deno/Node. No remote components are downloaded; see the README.",
-  },
-  network_error: {
-    title: "Could not reach the media",
-    message:
-      "Check your connection and try again. The media site may be temporarily unavailable.",
-  },
-  extraction_failed: {
-    title: "Could not analyze this media",
-    message:
-      "Check that the link is public and supported, update yt-dlp, and try again.",
-  },
-  invalid_metadata: {
-    title: "Unexpected media metadata",
-    message:
-      "The tool returned an unreadable response. Update yt-dlp and try again.",
-  },
-  ipc_unavailable: {
-    title: "Desktop connection unavailable",
-    message:
-      "Could not contact the desktop backend. Open the Tauri desktop app and try again.",
-  },
-};
+const errorCodes = [
+  "invalid_url",
+  "missing_yt_dlp",
+  "invalid_configuration",
+  "permission_denied",
+  "timeout",
+  "output_limit",
+  "unsupported_content",
+  "authentication_required",
+  "runtime_required",
+  "runtime_unsupported",
+  "runtime_invalid_configuration",
+  "ejs_required",
+  "network_error",
+  "extraction_failed",
+  "invalid_metadata",
+  "ipc_unavailable",
+] as const satisfies readonly PreviewError["code"][];
+
+/** Title and message are read on access so they follow the current language. */
+function previewError(code: PreviewError["code"]): PreviewError {
+  return {
+    code,
+    get title() {
+      return t(`previewError.${code}.title`);
+    },
+    get message() {
+      return t(`previewError.${code}.message`);
+    },
+  };
+}
 
 function presentError(value: unknown): PreviewError {
   const code =
@@ -99,11 +50,11 @@ function presentError(value: unknown): PreviewError {
     value !== null &&
     "code" in value &&
     typeof value.code === "string" &&
-    Object.hasOwn(errors, value.code)
+    (errorCodes as readonly string[]).includes(value.code)
       ? (value.code as PreviewError["code"])
       : "ipc_unavailable";
   // Only known codes cross into the view. Never render raw IPC/process messages.
-  return { code, ...errors[code] };
+  return previewError(code);
 }
 
 function validateInput(input: string): string | null {
@@ -187,7 +138,7 @@ export function createMediaPreview() {
       error = null;
       const validated = validateInput(url);
       if (!validated) {
-        error = { code: "invalid_url", ...errors.invalid_url };
+        error = previewError("invalid_url");
         return;
       }
       const requestRevision = ++revision;

@@ -9,6 +9,8 @@
   import { createMediaPreview } from "$lib/media-preview.svelte";
   import { createDownload } from "$lib/download.svelte";
   import DownloadStatus from "$lib/components/DownloadStatus.svelte";
+  import LanguageSettings from "$lib/components/LanguageSettings.svelte";
+  import { t } from "$lib/i18n.svelte";
 
   let view = $state<"new" | "downloads" | "settings">("new");
   const preview = createMediaPreview();
@@ -17,9 +19,9 @@
   let heading: HTMLHeadingElement;
 
   const navigation = [
-    { id: "new", label: "New media", icon: "plus" },
-    { id: "downloads", label: "Downloads", icon: "download" },
-    { id: "settings", label: "Settings", icon: "settings" },
+    { id: "new", label: "nav.new", icon: "plus" },
+    { id: "downloads", label: "nav.downloads", icon: "download" },
+    { id: "settings", label: "nav.settings", icon: "settings" },
   ] as const;
 
   async function navigate(next: typeof view) {
@@ -35,17 +37,14 @@
 </script>
 
 <svelte:head>
-  <title>Media Downloader</title>
-  <meta
-    name="description"
-    content="Your desktop workspace for media downloads."
-  />
+  <title>{t("app.title")}</title>
+  <meta name="description" content={t("app.description")} />
 </svelte:head>
 
 <a
   href="#workspace"
   class="fixed top-3 left-3 z-50 -translate-y-24 rounded-lg bg-primary px-4 py-3 text-primary-foreground focus:translate-y-0"
-  >Skip to content</a
+  >{t("app.skip")}</a
 >
 
 <div class="min-h-dvh md:grid md:grid-cols-[176px_minmax(0,1fr)]">
@@ -60,7 +59,7 @@
         >Media<br class="hidden md:block" /> Downloader</span
       >
     </div>
-    <nav aria-label="Main navigation" class="flex gap-1 px-3 pb-3 md:flex-col">
+    <nav aria-label={t("nav.label")} class="flex gap-1 px-3 pb-3 md:flex-col">
       {#each navigation as item (item.id)}
         <Button
           variant="ghost"
@@ -74,15 +73,15 @@
             name={item.icon}
             class="hidden size-4 shrink-0 min-[400px]:block"
           />
-          {item.label}
+          {t(item.label)}
         </Button>
       {/each}
     </nav>
     <div
       class="mt-auto hidden px-5 py-5 text-xs text-muted-foreground md:block"
     >
-      <p>Desktop workspace</p>
-      <p class="mt-1 font-mono">v0.1.0 · Early access</p>
+      <p>{t("app.footer")}</p>
+      <p class="mt-1 font-mono">{t("app.version")}</p>
     </div>
   </aside>
 
@@ -97,30 +96,22 @@
           <p
             class="mb-1 text-xs font-medium tracking-[0.16em] text-muted-foreground uppercase"
           >
-            Your workspace
+            {t("app.eyebrow")}
           </p>
           <h1
             bind:this={heading}
             tabindex="-1"
             class="w-fit rounded-sm text-2xl font-semibold tracking-tight"
           >
-            {view === "new"
-              ? "Add your next media"
-              : view === "downloads"
-                ? "Downloads"
-                : "Settings"}
+            {t(`view.${view}.title`)}
           </h1>
           <p class="mt-1 text-sm text-muted-foreground">
-            {view === "new"
-              ? "A link is the starting point. Keep everything in one place."
-              : view === "downloads"
-                ? "Your downloads will appear here."
-                : "Choose a download folder and check your local tools."}
+            {t(`view.${view}.subtitle`)}
           </p>
         </div>
         <span
           class="rounded-full border px-3 py-1 text-xs text-muted-foreground"
-          >Early access</span
+          >{t("app.badge")}</span
         >
       </header>
 
@@ -129,7 +120,7 @@
           aria-labelledby="url-heading"
           class="rounded-xl border bg-card p-4"
         >
-          <h2 id="url-heading" class="mb-3 font-medium">Media URL</h2>
+          <h2 id="url-heading" class="mb-3 font-medium">{t("url.heading")}</h2>
           <form
             novalidate
             onsubmit={submit}
@@ -140,7 +131,7 @@
                 class="pointer-events-none absolute top-3.5 left-3 text-muted-foreground"
                 ><Icon name="link" class="size-4" /></span
               >
-              <label for="media-url" class="sr-only">Public media URL</label>
+              <label for="media-url" class="sr-only">{t("url.label")}</label>
               <Input
                 id="media-url"
                 type="url"
@@ -163,16 +154,15 @@
               disabled={preview.pending}
               aria-describedby="url-help"
               ><Icon name="arrow" class="size-4" />{preview.pending
-                ? "Analyzing…"
-                : "Preview media"}</Button
+                ? t("url.analyzing")
+                : t("url.submit")}</Button
             >
           </form>
           <p
             id="url-help"
             class="mt-3 text-xs leading-relaxed text-muted-foreground"
           >
-            Public media only. Analysis fetches metadata; it does not start a
-            download.
+            {t("url.help")}
           </p>
         </section>
 
@@ -196,16 +186,18 @@
               class="size-5 shrink-0 text-muted-foreground"
             />
             <div>
-              <h2 id="downloads-heading" class="font-medium">Downloads</h2>
+              <h2 id="downloads-heading" class="font-medium">
+                {t("home.downloads.heading")}
+              </h2>
               <p class="mt-1 text-xs text-muted-foreground">
                 {download.status
-                  ? "Latest download available"
-                  : "No downloads yet"}
+                  ? t("home.downloads.latest")
+                  : t("home.downloads.none")}
               </p>
             </div>
           </div>
           <Button variant="ghost" onclick={() => navigate("downloads")}
-            >View downloads
+            >{t("home.downloads.view")}
             <Icon name="arrow" class="size-4" /></Button
           >
         </section>
@@ -217,11 +209,11 @@
                 download.start(preview.url, preview.downloadRequest!.profile)}
             >
               <Icon name="download" class="size-4" />{download.starting
-                ? "Starting…"
-                : "Download selected output"}
+                ? t("home.download.starting")
+                : t("home.download.start")}
             </Button>
             <p class="text-xs text-muted-foreground">
-              Uses the destination saved in Settings.
+              {t("home.download.destination")}
             </p>
           </div>
         {/if}
@@ -255,37 +247,23 @@
               ><Icon name="download" class="size-7" /></span
             >
             <h2 id="queue-heading" class="text-lg font-medium">
-              Your queue is clear
+              {t("queue.heading")}
             </h2>
             <p
               class="mx-auto mt-3 max-w-sm leading-relaxed text-muted-foreground"
             >
-              Preview a public media URL, choose an output and start one
-              download. Your current download status will appear here.
+              {t("queue.body")}
             </p>
             <Button
               variant="secondary"
               class="mt-6"
               onclick={() => navigate("new")}
-              ><Icon name="plus" class="size-4" />Back to new media</Button
+              ><Icon name="plus" class="size-4" />{t("queue.back")}</Button
             >
           </section>
         {/if}
       {:else}
-        <section
-          aria-labelledby="appearance-heading"
-          class="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-5 py-4"
-        >
-          <div>
-            <h2 id="appearance-heading" class="font-medium">Appearance</h2>
-            <p class="mt-1 text-xs text-muted-foreground">
-              A calm workspace, day or night.
-            </p>
-          </div>
-          <span class="rounded-lg border bg-background px-3 py-2 text-sm"
-            >Dark theme</span
-          >
-        </section>
+        <LanguageSettings />
         <DestinationSettings />
         <DependencyStatus />
       {/if}

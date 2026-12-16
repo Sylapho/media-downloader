@@ -1,9 +1,10 @@
 import type { MediaFormat } from "./media-info";
 import policy from "../../security-policy.json";
+import { numberLocale, t } from "./i18n.svelte";
 
 export function durationLabel(seconds: number | null): string {
   if (seconds == null || !Number.isFinite(seconds) || seconds < 0)
-    return "Duration unknown";
+    return t("media.durationUnknown");
   const whole = Math.floor(seconds);
   const hours = Math.floor(whole / 3600);
   const minutes = Math.floor((whole % 3600) / 60);
@@ -15,18 +16,18 @@ export function durationLabel(seconds: number | null): string {
 
 export function streamLabel(format: MediaFormat): string {
   if (format.hasAudio === true && format.hasVideo === true)
-    return "Audio + video";
+    return t("stream.audioVideo");
   if (format.hasAudio === true && format.hasVideo === false)
-    return "Audio only";
+    return t("stream.audioOnly");
   if (format.hasAudio === false && format.hasVideo === true)
-    return "Video only";
-  if (format.hasAudio === true) return "Audio · video unknown";
-  if (format.hasVideo === true) return "Video · audio unknown";
+    return t("stream.videoOnly");
+  if (format.hasAudio === true) return t("stream.audioVideoUnknown");
+  if (format.hasVideo === true) return t("stream.videoAudioUnknown");
   if (format.hasAudio === false && format.hasVideo === false)
-    return "No audio/video streams";
-  if (format.hasAudio === false) return "Video unknown · no audio";
-  if (format.hasVideo === false) return "Audio unknown · no video";
-  return "Streams unknown";
+    return t("stream.none");
+  if (format.hasAudio === false) return t("stream.videoUnknownNoAudio");
+  if (format.hasVideo === false) return t("stream.audioUnknownNoVideo");
+  return t("stream.unknown");
 }
 
 export function formatDetails(format: MediaFormat): string {
@@ -38,21 +39,21 @@ export function formatDetails(format: MediaFormat): string {
   if (format.sampleRate != null) details.push(`${format.sampleRate} Hz`);
   if (format.totalBitrate != null) details.push(`${format.totalBitrate} kbps`);
   else if (format.audioBitrate != null)
-    details.push(`Audio ${format.audioBitrate} kbps`);
+    details.push(t("format.audioBitrate", { value: format.audioBitrate }));
   else if (format.videoBitrate != null)
-    details.push(`Video ${format.videoBitrate} kbps`);
-  return details.join(" · ") || "Quality unknown";
+    details.push(t("format.videoBitrate", { value: format.videoBitrate }));
+  return details.join(" · ") || t("format.qualityUnknown");
 }
 
 export function sizeLabel(format: MediaFormat): string {
   const bytes = format.fileSize ?? format.fileSizeApprox;
-  if (bytes == null) return "Size unknown";
+  if (bytes == null) return t("format.sizeUnknown");
   const unit =
     bytes >= 1024 ** 3 ? 3 : bytes >= 1024 ** 2 ? 2 : bytes >= 1024 ? 1 : 0;
-  const amount = new Intl.NumberFormat("en", {
+  const amount = new Intl.NumberFormat(numberLocale(), {
     maximumFractionDigits: 1,
   }).format(bytes / 1024 ** unit);
-  return `${format.fileSize == null ? "~" : ""}${amount} ${["B", "KiB", "MiB", "GiB"][unit]}`;
+  return `${format.fileSize == null ? "~" : ""}${amount} ${t("format.units").split("|")[unit]}`;
 }
 
 export function thumbnailUrl(value: string | null): string | null {

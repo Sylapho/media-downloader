@@ -1,3 +1,5 @@
+import { t } from "./i18n.svelte";
+
 export type DownloadProfile =
   "best_video" | "source_audio" | "mp3_audio" | "wav_audio";
 /** An output choice supplies a profile, never flags, selectors or paths. */
@@ -47,23 +49,28 @@ export interface DownloadChoice {
 export function outputSummary(output: FormatSelection): string {
   const streams = output.hasVideo
     ? output.hasAudio
-      ? "Video + audio"
-      : "Video only — no sound"
-    : "Audio only";
-  return `${output.container?.toUpperCase() ?? "Source container unknown"} · ${streams}${output.height ? ` · ${output.height}p` : ""}`;
+      ? t("summary.videoAudio")
+      : t("summary.videoOnly")
+    : t("summary.audioOnly");
+  return `${output.container?.toUpperCase() ?? t("summary.containerUnknown")} · ${streams}${output.height ? ` · ${output.height}p` : ""}`;
 }
 
 export function processingDescription(output: FormatSelection): string {
   switch (output.processing) {
     case "direct":
-      return "Direct source: original container and codecs. No conversion.";
+      return t("processing.direct");
     case "merge":
-      return "FFmpeg merge into MKV: original video and audio codecs, without re-encoding.";
+      return t("processing.merge");
     case "extract_audio":
-      return "FFmpeg audio extraction: video removed, original audio codec retained.";
+      return t("processing.extract");
     case "convert_audio":
       return output.container === "mp3"
-        ? "FFmpeg MP3 output. Re-encoding is lossy; an existing MP3 source may be reused."
-        : "FFmpeg WAV output. Decoding lossy audio does not restore lost detail; the file can be much larger.";
+        ? t("processing.mp3")
+        : t("processing.wav");
   }
+}
+
+/** Profile labels are presentation; Rust's English label is the fallback. */
+export function profileLabel(choice: DownloadChoice): string {
+  return t(`profile.${choice.profile}`);
 }

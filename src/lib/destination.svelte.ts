@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { backendMessage, numberLocale, t } from "./i18n.svelte";
 
 export interface DestinationStatus {
   path: string | null;
@@ -9,9 +10,8 @@ export interface DestinationStatus {
   error: { code: string; message: string } | null;
 }
 
-const fallback =
-  "Could not check the destination. Open the desktop app and try again.";
-function message(error: unknown): string {
+type ErrorBody = { code: string; message: string };
+function errorBody(error: unknown): ErrorBody | null {
   if (
     typeof error === "object" &&
     error !== null &&
@@ -20,28 +20,31 @@ function message(error: unknown): string {
     "message" in error &&
     typeof error.message === "string"
   )
-    return error.message;
-  return fallback;
+    return { code: error.code, message: error.message };
+  return null;
 }
 
 /** No path arguments, filesystem API or polling. The native picker owns selection. */
 export function createDestination() {
   let status = $state<DestinationStatus | null>(null);
   let busy = $state(false);
-  let error = $state("");
+  let error = $state<ErrorBody | null>(null);
+  let failed = $state(false);
   async function run(
     command:
       "get_destination" | "choose_destination" | "use_default_destination",
   ) {
     if (busy) return;
     busy = true;
-    error = "";
+    error = null;
+    failed = false;
     try {
       const result = await invoke<DestinationStatus | null>(command);
       // Cancellation retains the current destination and persisted preference.
       if (result !== null) status = result;
     } catch (failure) {
-      error = message(failure);
+      error = errorBody(failure);
+      failed = true;
       // Never advertise stale successful validation after a failed recheck.
       if (command === "get_destination") status = null;
     } finally {
@@ -56,7 +59,10 @@ export function createDestination() {
       return busy;
     },
     get error() {
-      return error;
+      if (!failed) return "";
+      return error
+        ? backendMessage("destination", error)
+        : t("destination.error.fallback");
     },
     check: () => run("get_destination"),
     choose: () => run("choose_destination"),
@@ -65,5 +71,9 @@ export function createDestination() {
 }
 
 export function freeSpace(bytes: number): string {
-  return `${(bytes / 1024 ** 3).toLocaleString(undefined, { maximumFractionDigits: 2 })} GiB available`;
+  return t("destination.free", {
+    amount: (bytes / 1024 ** 3).toLocaleString(numberLocale(), {
+      maximumFractionDigits: 2,
+    }),
+  });
 }

@@ -1,10 +1,11 @@
 import { checkDependencies, type DependencyStatus } from "./dependencies";
+import { t } from "./i18n.svelte";
 
 /** IPC/state handling stays outside the dependency view. No polling or timers. */
 export function createDependencyCheck() {
   let statuses = $state<DependencyStatus[]>([]);
   let checking = $state(false);
-  let error = $state("");
+  let failed = $state(false);
 
   return {
     get statuses() {
@@ -14,18 +15,17 @@ export function createDependencyCheck() {
       return checking;
     },
     get error() {
-      return error;
+      return failed ? t("deps.error") : "";
     },
     async check() {
       if (checking) return;
       checking = true;
-      error = "";
+      failed = false;
       try {
         statuses = await checkDependencies();
       } catch {
         statuses = [];
-        error =
-          "Could not check dependencies. Open the desktop app and try again.";
+        failed = true;
       } finally {
         checking = false;
       }

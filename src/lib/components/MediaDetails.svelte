@@ -10,6 +10,7 @@
   import Icon from "./Icon.svelte";
   import OutputChoices from "./OutputChoices.svelte";
   import type { DownloadProfile } from "$lib/download-profiles";
+  import { t } from "$lib/i18n.svelte";
 
   let {
     media,
@@ -32,7 +33,9 @@
       {#if thumbnail && !imageFailed}
         <img
           src={thumbnail}
-          alt={`Thumbnail for ${media.title || "this media"}`}
+          alt={t("media.thumbnailAlt", {
+            title: media.title || t("media.thisMedia"),
+          })}
           class="h-full w-full object-cover"
           loading="lazy"
           decoding="async"
@@ -45,23 +48,23 @@
         <div
           class="flex flex-col items-center gap-2 p-3 text-center text-xs text-muted-foreground"
         >
-          <Icon name="play" /><span>Thumbnail unavailable</span>
+          <Icon name="play" /><span>{t("media.thumbnailUnavailable")}</span>
         </div>
       {/if}
     </div>
     <div class="min-w-0">
       <h3 class="text-lg leading-snug font-semibold [overflow-wrap:anywhere]">
-        {media.title || "Untitled media"}
+        {media.title || t("media.untitled")}
       </h3>
       <dl class="mt-3 grid gap-2 text-sm">
         <div>
-          <dt class="text-xs text-muted-foreground">Uploader</dt>
+          <dt class="text-xs text-muted-foreground">{t("media.uploader")}</dt>
           <dd class="mt-0.5 [overflow-wrap:anywhere]">
-            {media.uploader || "Uploader unknown"}
+            {media.uploader || t("media.uploaderUnknown")}
           </dd>
         </div>
         <div>
-          <dt class="text-xs text-muted-foreground">Duration</dt>
+          <dt class="text-xs text-muted-foreground">{t("media.duration")}</dt>
           <dd class="mt-0.5">{durationLabel(media.duration)}</dd>
         </div>
       </dl>
@@ -71,35 +74,35 @@
   <OutputChoices choices={media.downloadChoices} {selectedProfile} {onselect} />
   <div class="mt-6 border-t pt-4">
     <h3 class="font-medium">
-      Available source formats
+      {t("media.formats.heading")}
       <span class="ml-1 text-xs text-muted-foreground"
         >({media.formats.length})</span
       >
     </h3>
     <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
-      Containers and streams reported by yt-dlp. Downloading, merging and
-      conversion are not available yet.
+      {t("media.formats.help")}
     </p>
     {#if media.formats.length === 0}
       <p
         class="mt-4 rounded-lg border bg-background p-3 text-sm text-muted-foreground"
       >
-        No format information is available for this media.
+        {t("media.formats.none")}
       </p>
     {:else}
       <table class="mt-4 w-full table-fixed text-left text-xs">
-        <caption class="sr-only">Available source formats</caption>
+        <caption class="sr-only">{t("media.formats.heading")}</caption>
         <thead
           ><tr
             ><th
               scope="col"
               class="w-1/4 pb-3 font-medium text-muted-foreground"
-              >Format / container</th
+              >{t("media.formats.colFormat")}</th
             ><th
               scope="col"
-              class="w-1/4 pb-3 font-medium text-muted-foreground">Streams</th
+              class="w-1/4 pb-3 font-medium text-muted-foreground"
+              >{t("media.formats.colStreams")}</th
             ><th scope="col" class="pb-3 font-medium text-muted-foreground"
-              >Details</th
+              >{t("media.formats.colDetails")}</th
             ></tr
           ></thead
         >
@@ -112,7 +115,7 @@
                 >{format.formatId}<span
                   class="mt-1 block font-normal text-muted-foreground"
                   >{format.extension?.toUpperCase() ||
-                    "Container unknown"}</span
+                    t("media.formats.containerUnknown")}</span
                 ></th
               >
               <td class="border-t py-3 pr-3 align-top [overflow-wrap:anywhere]"
@@ -126,10 +129,15 @@
                     {format.formatNote}
                   </p>{/if}
                 <p class="mt-1 font-mono text-muted-foreground">
-                  Audio: {format.audioCodec ??
-                    (format.hasAudio === false ? "None" : "Unknown")}<br
-                  />Video: {format.videoCodec ??
-                    (format.hasVideo === false ? "None" : "Unknown")}
+                  {t("media.formats.audio")}: {format.audioCodec ??
+                    (format.hasAudio === false
+                      ? t("media.formats.none.codec")
+                      : t("media.formats.unknown.codec"))}<br />{t(
+                    "media.formats.video",
+                  )}: {format.videoCodec ??
+                    (format.hasVideo === false
+                      ? t("media.formats.none.codec")
+                      : t("media.formats.unknown.codec"))}
                 </p>
                 <p class="mt-1 text-muted-foreground">{sizeLabel(format)}</p>
               </td>

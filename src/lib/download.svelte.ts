@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { DownloadProfile } from "./download-profiles";
+import { t, type MessageKey } from "./i18n.svelte";
 
 export type DownloadPhase =
   "preparing" | "downloading" | "post_processing" | "completed" | "failed";
@@ -10,13 +11,9 @@ export interface DownloadStatus {
   outputPath: string | null;
   error: { code: string; message: string } | null;
 }
-export const phaseLabels: Record<DownloadPhase, string> = {
-  preparing: "Preparing download",
-  downloading: "Downloading",
-  post_processing: "Processing output",
-  completed: "Download completed",
-  failed: "Download failed",
-};
+/** Read on render so the label follows the current language. */
+export const phaseLabel = (phase: DownloadPhase): string =>
+  t(`download.phase.${phase}`);
 const terminal = (status: DownloadStatus | null) =>
   status?.phase === "completed" || status?.phase === "failed";
 
@@ -24,7 +21,7 @@ const terminal = (status: DownloadStatus | null) =>
 export function createDownload() {
   let status = $state<DownloadStatus | null>(null);
   let starting = $state(false);
-  let error = $state("");
+  let error = $state<MessageKey | null>(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   let checking = false;
@@ -43,12 +40,10 @@ export function createDownload() {
       });
       if (!disposed && status?.id === id) {
         status = result;
-        error = "";
+        error = null;
       }
     } catch {
-      if (!disposed)
-        error =
-          "Could not refresh the download status. Check the desktop connection and try again.";
+      if (!disposed) error = "download.error.refresh";
     } finally {
       checking = false;
       schedule();
@@ -65,13 +60,13 @@ export function createDownload() {
       return starting || (status !== null && !terminal(status));
     },
     get error() {
-      return error;
+      return error ? t(error) : "";
     },
     check,
     async start(url: string, profile: DownloadProfile) {
       if (disposed || starting || (status && !terminal(status))) return;
       starting = true;
-      error = "";
+      error = null;
       try {
         const result = await invoke<DownloadStatus>("create_download", {
           request: { url: url.trim(), profile },
@@ -81,9 +76,7 @@ export function createDownload() {
           schedule();
         }
       } catch {
-        if (!disposed)
-          error =
-            "Could not start the download. Check the media selection, destination and tools in Settings, then try again.";
+        if (!disposed) error = "download.error.start";
       } finally {
         starting = false;
       }

@@ -2,12 +2,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import Page from "./+page.svelte";
+import { i18n } from "$lib/i18n.svelte";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 describe("desktop workspace", () => {
   beforeEach(() => {
     vi.mocked(invoke).mockReset();
+    i18n.locale = "en";
+    localStorage.clear();
   });
 
   it("renders named sections and accessible controls without starting media work", async () => {
@@ -83,6 +86,32 @@ describe("desktop workspace", () => {
     expect(document.activeElement).toBe(
       screen.getByRole("heading", { name: "Settings", level: 1 }),
     );
-    expect(screen.getByText("Dark theme")).toBeTruthy();
+    expect(
+      screen.getByRole("radio", { name: /English/ }).getAttribute("value"),
+    ).toBe("en");
+  });
+
+  it("switches the interface language and remembers the choice", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) =>
+      command === "check_dependencies" ? [] : null,
+    );
+    render(Page);
+    await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const french = screen.getByRole("radio", { name: /Français/ });
+    expect((french as HTMLInputElement).checked).toBe(false);
+    await fireEvent.click(french);
+    expect(
+      await screen.findByRole("heading", { name: "Paramètres", level: 1 }),
+    ).toBeTruthy();
+    expect(document.documentElement.lang).toBe("fr");
+    expect(localStorage.getItem("media-downloader.locale")).toBe("fr");
+    expect(
+      screen.getByRole("navigation", { name: "Navigation principale" }),
+    ).toBeTruthy();
+    await fireEvent.click(screen.getByRole("radio", { name: /English/ }));
+    expect(
+      await screen.findByRole("heading", { name: "Settings", level: 1 }),
+    ).toBeTruthy();
+    expect(localStorage.getItem("media-downloader.locale")).toBe("en");
   });
 });

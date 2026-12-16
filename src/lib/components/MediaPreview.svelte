@@ -5,6 +5,7 @@
   import Icon from "./Icon.svelte";
   import MediaDetails from "./MediaDetails.svelte";
   import type { DownloadProfile } from "$lib/download-profiles";
+  import { t } from "$lib/i18n.svelte";
 
   let {
     media,
@@ -32,15 +33,15 @@
   <div
     class="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3"
   >
-    <h2 id="preview-heading" class="font-medium">Media preview</h2>
+    <h2 id="preview-heading" class="font-medium">{t("preview.heading")}</h2>
     <span class="text-xs text-muted-foreground"
       >{pending
-        ? "Analyzing…"
+        ? t("preview.state.analyzing")
         : media
-          ? "Metadata ready"
+          ? t("preview.state.ready")
           : error
-            ? "Needs attention"
-            : "Waiting for a link"}</span
+            ? t("preview.state.error")
+            : t("preview.state.waiting")}</span
     >
   </div>
   <div aria-live="polite">
@@ -49,15 +50,15 @@
         <Icon name="link" class="mx-auto mb-3 size-6 text-primary" />
         <p class="font-medium">
           {changedWhilePending
-            ? "URL changed during analysis"
-            : "Analyzing media…"}
+            ? t("preview.pending.changed")
+            : t("preview.pending.title")}
         </p>
         <p
           class="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-muted-foreground"
         >
           {changedWhilePending
-            ? "Wait for the current check to finish, then analyze the new URL. The previous result will be ignored."
-            : "Fetching metadata only. You can keep editing the URL or browse the workspace. This can take up to 30 seconds."}
+            ? t("preview.pending.changedBody")
+            : t("preview.pending.body")}
         </p>
       </div>
     {:else if error}
@@ -74,7 +75,7 @@
         </div>
         {#if ["missing_yt_dlp", "invalid_configuration", "permission_denied", "runtime_required", "runtime_unsupported", "runtime_invalid_configuration", "ejs_required"].includes(error.code)}
           <Button variant="secondary" class="mt-4" onclick={onsettings}
-            >Open settings</Button
+            >{t("preview.openSettings")}</Button
           >
         {/if}
       </div>
@@ -86,10 +87,9 @@
           class="mb-3 flex size-11 items-center justify-center rounded-xl border bg-secondary text-muted-foreground"
           ><Icon name="play" class="size-6" /></span
         >
-        <h3 class="font-medium">Your media starts here</h3>
+        <h3 class="font-medium">{t("preview.empty.title")}</h3>
         <p class="mt-2 max-w-sm text-sm leading-relaxed text-muted-foreground">
-          Paste a public media URL above and select Preview media to see its
-          metadata and source formats.
+          {t("preview.empty.body")}
         </p>
       </div>
     {/if}

@@ -2,9 +2,11 @@
   import {
     outputSummary,
     processingDescription,
+    profileLabel,
     type DownloadChoice,
     type DownloadProfile,
   } from "$lib/download-profiles";
+  import { backendMessage, backendNotice, t } from "$lib/i18n.svelte";
   let {
     choices,
     selectedProfile,
@@ -20,13 +22,13 @@
 </script>
 
 <fieldset class="mt-6 min-w-0 border-t pt-4">
-  <legend class="font-medium">Output choices</legend>
+  <legend class="font-medium">{t("output.legend")}</legend>
   <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
-    Select a planned output. Nothing is downloaded or converted yet.
+    {t("output.help")}
   </p>
   {#if !choices?.length}
     <p class="mt-3 text-sm text-muted-foreground">
-      Output choices unavailable. Analyze the media again.
+      {t("output.unavailable")}
     </p>
   {:else}
     <div class="mt-4 grid min-w-0 gap-3">
@@ -45,7 +47,7 @@
             aria-describedby={`output-${choice.profile}`}
           />
           <span class="min-w-0 [overflow-wrap:anywhere]">
-            <span class="font-medium">{choice.label}</span>
+            <span class="font-medium">{profileLabel(choice)}</span>
             <span
               id={`output-${choice.profile}`}
               class="mt-1 block text-xs leading-relaxed text-muted-foreground"
@@ -54,7 +56,9 @@
                 {outputSummary(choice.intent.alternatives[0])}<br
                 />{processingDescription(choice.intent.alternatives[0])}
               {:else}
-                {choice.error?.message ?? "This output is unavailable."}
+                {choice.error
+                  ? backendMessage("plan", choice.error)
+                  : t("output.choiceUnavailable")}
               {/if}
             </span>
           </span>
@@ -67,16 +71,17 @@
         class="mt-4 rounded-lg border bg-background p-3 text-xs leading-relaxed [overflow-wrap:anywhere]"
       >
         <p class="font-medium">
-          Selected output: {outputSummary(selected.alternatives[0])}
+          {t("output.selected", {
+            summary: outputSummary(selected.alternatives[0]),
+          })}
         </p>
         <p class="mt-1">{processingDescription(selected.alternatives[0])}</p>
         {#if selected.notice}<p class="mt-2">
-            {selected.notice}
+            {backendNotice(selected.notice)}
           </p>{/if}
         {#if selected.alternatives.length > 1}
           <p class="mt-2">
-            If the first source formats are no longer listed, these alternatives
-            are tried in order:
+            {t("output.alternatives")}
           </p>
           <ol class="mt-1 list-inside list-decimal space-y-1">
             {#each selected.alternatives.slice(1) as alternative (alternative.formatIds.join("+"))}
@@ -89,8 +94,7 @@
           </ol>
         {/if}
         <p class="mt-2">
-          Output size is unknown until processing finishes. Source size
-          estimates are shown in the format table.
+          {t("output.sizeNote")}
         </p>
       </div>
     {/if}
