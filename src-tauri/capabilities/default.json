@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Typed media, tool checks, fixed help links and native destination selection, single download creation, status and cancellation in the local main window",
+  "description": "Typed media, tool checks, fixed help links and native destination selection, queued download creation, status, listing, cancellation and retry in the local main window",
   "local": true,
   "windows": ["main"],
   "permissions": [
@@ -13,6 +13,9 @@
     "allow-use-default-destination",
     "allow-create-download",
     "allow-cancel-download",
-    "allow-get-download-status"
+    "allow-get-download-status",
+    "allow-retry-download",
+    "allow-watch-downloads",
+    "allow-list-downloads"
   ]
 }

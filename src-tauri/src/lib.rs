@@ -102,7 +102,10 @@ fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
             destinations::use_default_destination,
             downloads::create_download,
             downloads::cancel_download,
-            downloads::get_download_status
+            downloads::get_download_status,
+            downloads::retry_download,
+            downloads::watch_downloads,
+            downloads::list_downloads
         ])
 }
 

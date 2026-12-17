@@ -6,7 +6,12 @@ import type { MediaInfo } from "./media-info";
 import { outputSummary, processingDescription } from "./download-profiles";
 import Page from "../routes/+page.svelte";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  Channel: class {
+    onmessage = () => {};
+  },
+}));
 const fixture = rawFixture as MediaInfo;
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
@@ -73,7 +78,8 @@ it("keeps the profile across local navigation and clears it when the media URL c
     target: { value: "https://media.example.org/next" },
   });
   expect(screen.queryByRole("group", { name: "Output choices" })).toBeNull();
-  expect(invoke).toHaveBeenCalledTimes(1);
+  // Analysis once, plus the queue subscription made by opening Downloads.
+  expect(invoke).toHaveBeenCalledTimes(2);
 });
 
 it.each([

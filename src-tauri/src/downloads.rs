@@ -1,4 +1,5 @@
-//! One managed download, no queue/history. UI sends a URL and a profile only.
+//! Rust-owned download queue: FIFO, bounded concurrency, kept in memory for
+//! this app session only. The UI sends a URL and a profile, nothing else.
 use crate::{
     dependencies::{ExecutableResolver, LocalExecutables, Tool},
     destinations::{self, DestinationManager, ValidatedDestination},
@@ -11,9 +12,11 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
+    future::Future,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::Duration,
+    pin::Pin,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 use tokio::sync::watch;
 
@@ -21,7 +24,14 @@ mod stream;
 #[cfg(test)]
 mod tests;
 
-#[derive(Debug, Deserialize)]
+/// Downloads that may run at once. Each one runs yt-dlp and possibly FFmpeg.
+pub(crate) const DEFAULT_CONCURRENCY: usize = 2;
+/// Queued and running tasks accepted at once; further requests are refused.
+const MAX_UNFINISHED: usize = 20;
+/// Finished tasks kept for display; the oldest are forgotten first.
+const MAX_FINISHED: usize = 50;
+
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CreateRequest {
     pub url: String,
@@ -31,6 +41,7 @@ pub(crate) struct CreateRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Phase {
+    Queued,
     Preparing,
     Downloading,
     PostProcessing,
@@ -70,6 +81,7 @@ pub(crate) enum Event {
 pub(crate) enum ErrorCode {
     Busy,
     NotFound,
+    NotRetryable,
     InvalidUrl,
     AnalysisFailed,
     InvalidSelection,
@@ -90,8 +102,9 @@ pub(crate) struct DownloadError {
 impl DownloadError {
     fn new(code: ErrorCode) -> Self {
         let message = match code {
-            ErrorCode::Busy => "A download is already running. Wait for it to finish.",
+            ErrorCode::Busy => "The download queue is full. Wait for a download to finish or cancel one, then try again.",
             ErrorCode::NotFound => "This download is no longer available in this app session.",
+            ErrorCode::NotRetryable => "Only a failed or cancelled download can be retried.",
             ErrorCode::InvalidUrl => "Enter a public HTTP or HTTPS media URL without credentials or private addresses.",
             ErrorCode::AnalysisFailed => "Could not revalidate the media. Check your tools in Settings and analyze the public URL again.",
             ErrorCode::InvalidSelection => "This output is no longer available. Analyze the media again and choose a supported output.",
@@ -113,6 +126,11 @@ pub(crate) struct DownloadStatus {
     pub id: String,
     pub phase: Phase,
     pub profile: DownloadProfile,
+    /// The public URL the user submitted, so a card can be identified before
+    /// its metadata is known.
+    pub url: String,
+    /// Media title, once preparation has revalidated the metadata.
+    pub title: Option<String>,
     pub output_path: Option<String>,
     pub error: Option<DownloadError>,
     pub progress: Option<Progress>,
@@ -122,165 +140,364 @@ pub(crate) struct DownloadStatus {
     publishing: bool,
 }
 
-type CancelSignal = (String, watch::Sender<bool>);
+/// Everything the UI needs to rebuild the Downloads view, oldest task first.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DownloadList {
+    pub limit: usize,
+    pub tasks: Vec<DownloadStatus>,
+}
+
+type Outcome = Result<String, DownloadError>;
+type Run = Pin<Box<dyn Future<Output = Outcome> + Send>>;
+/// Turns a request into the work of one task. Production prepares and runs
+/// yt-dlp; tests substitute controlled fake work.
+type Launcher = Arc<dyn Fn(CreateRequest, Task) -> Run + Send + Sync>;
+type Subscriber = Box<dyn Fn(DownloadStatus) + Send + Sync>;
+
+struct Entry {
+    status: DownloadStatus,
+    request: CreateRequest,
+    /// Present while a worker owns this task.
+    cancel: Option<watch::Sender<bool>>,
+    worker: Option<tauri::async_runtime::JoinHandle<()>>,
+    /// Holds a slot until the worker has really exited, even when the task
+    /// already shows as cancelled: no more than `limit` process trees exist.
+    running: bool,
+    sent: Option<(Phase, Instant)>,
+}
 
 #[derive(Default)]
-pub(crate) struct DownloadManager {
-    status: Arc<Mutex<Option<DownloadStatus>>>,
-    worker: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
-    cancel: Mutex<Option<CancelSignal>>,
+struct Queue {
+    entries: Vec<Entry>,
+    subscriber: Option<Subscriber>,
 }
-impl Drop for DownloadManager {
-    fn drop(&mut self) {
-        if let Ok(worker) = self.worker.get_mut() {
-            if let Some(worker) = worker.take() {
-                worker.abort();
+impl Queue {
+    fn entry(&mut self, id: &str) -> Result<&mut Entry, DownloadError> {
+        self.entries
+            .iter_mut()
+            .find(|entry| entry.status.id == id)
+            .ok_or_else(|| DownloadError::new(ErrorCode::NotFound))
+    }
+    /// Pushes a snapshot to the window that watches the queue. Phase changes
+    /// and terminal states are always sent; progress is throttled to about
+    /// four updates per second. Sends never block a download.
+    fn notify(&mut self, id: &str, always: bool) {
+        let Queue {
+            entries,
+            subscriber,
+        } = self;
+        let Some(entry) = entries.iter_mut().find(|entry| entry.status.id == id) else {
+            return;
+        };
+        let now = Instant::now();
+        let due = match entry.sent {
+            None => true,
+            Some((phase, at)) => {
+                phase != entry.status.phase || now.duration_since(at) >= PROGRESS_INTERVAL
+            }
+        };
+        if always || due {
+            entry.sent = Some((entry.status.phase, now));
+            if let Some(send) = subscriber {
+                send(entry.status.clone());
             }
         }
     }
+    fn prune(&mut self) {
+        let finished = |entry: &Entry| entry.status.phase.terminal() && !entry.running;
+        let mut excess = self
+            .entries
+            .iter()
+            .filter(|entry| finished(entry))
+            .count()
+            .saturating_sub(MAX_FINISHED);
+        self.entries.retain(|entry| {
+            if excess > 0 && finished(entry) {
+                excess -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
 }
+
+pub(crate) struct Registry {
+    queue: Mutex<Queue>,
+    limit: usize,
+    launcher: OnceLock<Launcher>,
+}
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+
 fn identifier() -> Result<String, DownloadError> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| DownloadError::new(ErrorCode::ProcessFailed))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
-impl DownloadManager {
-    fn begin(&self, profile: DownloadProfile) -> Result<DownloadStatus, DownloadError> {
-        let mut current = self
-            .status
+
+impl Registry {
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Queue>, DownloadError> {
+        self.queue
             .lock()
-            .map_err(|_| DownloadError::new(ErrorCode::ProcessFailed))?;
-        if current
-            .as_ref()
-            .is_some_and(|status| !status.phase.terminal())
-        {
+            .map_err(|_| DownloadError::new(ErrorCode::ProcessFailed))
+    }
+    fn snapshot(&self, queue: &Queue) -> DownloadList {
+        DownloadList {
+            limit: self.limit,
+            tasks: queue
+                .entries
+                .iter()
+                .map(|entry| entry.status.clone())
+                .collect(),
+        }
+    }
+    /// Adds a task at the back of the queue. Reservation, ordering and slot
+    /// assignment all happen under one lock, so concurrent requests can
+    /// neither start a task twice nor exceed the limit.
+    fn enqueue(self: &Arc<Self>, request: CreateRequest) -> Result<DownloadStatus, DownloadError> {
+        let mut queue = self.lock()?;
+        let unfinished = queue
+            .entries
+            .iter()
+            .filter(|entry| !entry.status.phase.terminal())
+            .count();
+        if unfinished >= MAX_UNFINISHED {
             return Err(DownloadError::new(ErrorCode::Busy));
         }
-        let status = DownloadStatus {
-            id: identifier()?,
-            phase: Phase::Preparing,
-            profile,
-            output_path: None,
-            error: None,
-            progress: None,
-            publishing: false,
+        let id = identifier()?;
+        queue.entries.push(Entry {
+            status: DownloadStatus {
+                id: id.clone(),
+                phase: Phase::Queued,
+                profile: request.profile,
+                url: request.url.clone(),
+                title: None,
+                output_path: None,
+                error: None,
+                progress: None,
+                publishing: false,
+            },
+            request,
+            cancel: None,
+            worker: None,
+            running: false,
+            sent: None,
+        });
+        queue.notify(&id, true);
+        self.pump(&mut queue);
+        queue.prune();
+        Ok(queue.entry(&id)?.status.clone())
+    }
+    /// Starts queued tasks, oldest first, while slots are free.
+    fn pump(self: &Arc<Self>, queue: &mut Queue) {
+        let Some(launcher) = self.launcher.get().cloned() else {
+            return;
         };
-        *current = Some(status.clone());
-        Ok(status)
+        while queue.entries.iter().filter(|entry| entry.running).count() < self.limit {
+            let Some(entry) = queue
+                .entries
+                .iter_mut()
+                .find(|entry| entry.status.phase == Phase::Queued)
+            else {
+                return;
+            };
+            let id = entry.status.id.clone();
+            let (sender, cancel) = watch::channel(false);
+            entry.status.phase = Phase::Preparing;
+            entry.running = true;
+            entry.cancel = Some(sender);
+            let run = launcher(
+                entry.request.clone(),
+                Task {
+                    registry: self.clone(),
+                    id: id.clone(),
+                    cancel,
+                },
+            );
+            let registry = self.clone();
+            let task = id.clone();
+            // The spawned worker reports back through `finish`, which waits
+            // for this lock: the handle is always stored before it is cleared.
+            entry.worker = Some(tauri::async_runtime::spawn(async move {
+                let outcome = run.await;
+                registry.finish(&task, outcome);
+            }));
+            queue.notify(&id, true);
+        }
     }
-    fn query(&self, id: &str) -> Result<DownloadStatus, DownloadError> {
-        self.status
-            .lock()
-            .map_err(|_| DownloadError::new(ErrorCode::ProcessFailed))?
-            .as_ref()
-            .filter(|status| status.id == id)
-            .cloned()
-            .ok_or_else(|| DownloadError::new(ErrorCode::NotFound))
-    }
-    /// Idempotent: an active task becomes `cancelled` at once and its worker is
-    /// signalled; a terminal or publishing task is returned unchanged.
-    fn cancel(&self, id: &str) -> Result<DownloadStatus, DownloadError> {
-        let status = {
-            let mut current = self
-                .status
-                .lock()
-                .map_err(|_| DownloadError::new(ErrorCode::ProcessFailed))?;
-            let status = current
-                .as_mut()
-                .filter(|status| status.id == id)
-                .ok_or_else(|| DownloadError::new(ErrorCode::NotFound))?;
-            if !status.phase.terminal() && !status.publishing {
-                status.phase = Phase::Cancelled;
+    fn finish(self: &Arc<Self>, id: &str, outcome: Outcome) {
+        let Ok(mut queue) = self.lock() else {
+            return;
+        };
+        if let Ok(entry) = queue.entry(id) {
+            entry.running = false;
+            entry.cancel = None;
+            entry.worker = None;
+            let status = &mut entry.status;
+            // A cancelled task is already terminal: its late outcome is ignored.
+            if !status.phase.terminal() {
                 status.progress = None;
-            }
-            status.clone()
-        };
-        if status.phase == Phase::Cancelled {
-            if let Ok(signal) = self.cancel.lock() {
-                if let Some((owner, sender)) = signal.as_ref() {
-                    if owner == id {
-                        let _ = sender.send(true);
+                match outcome {
+                    Ok(path) => {
+                        status.phase = Phase::Completed;
+                        status.output_path = Some(path);
+                    }
+                    Err(error) => {
+                        status.phase = Phase::Failed;
+                        status.error = Some(error);
                     }
                 }
+                queue.notify(id, true);
             }
         }
+        self.pump(&mut queue);
+        queue.prune();
+    }
+    fn query(&self, id: &str) -> Result<DownloadStatus, DownloadError> {
+        Ok(self.lock()?.entry(id)?.status.clone())
+    }
+    /// Idempotent: an unfinished task becomes `cancelled` at once. A queued
+    /// task never starts; a running worker is signalled and frees its slot
+    /// when its process tree has exited. Terminal or publishing tasks are
+    /// returned unchanged.
+    fn cancel(self: &Arc<Self>, id: &str) -> Result<DownloadStatus, DownloadError> {
+        let mut queue = self.lock()?;
+        let entry = queue.entry(id)?;
+        if entry.status.phase.terminal() || entry.status.publishing {
+            return Ok(entry.status.clone());
+        }
+        entry.status.phase = Phase::Cancelled;
+        entry.status.progress = None;
+        if let Some(sender) = &entry.cancel {
+            let _ = sender.send(true);
+        }
+        let status = entry.status.clone();
+        queue.notify(id, true);
+        queue.prune();
         Ok(status)
     }
+    /// Queues a new task with the same request as a failed or cancelled one.
+    fn retry(self: &Arc<Self>, id: &str) -> Result<DownloadStatus, DownloadError> {
+        let request = {
+            let mut queue = self.lock()?;
+            let entry = queue.entry(id)?;
+            if !matches!(entry.status.phase, Phase::Failed | Phase::Cancelled) {
+                return Err(DownloadError::new(ErrorCode::NotRetryable));
+            }
+            entry.request.clone()
+        };
+        self.enqueue(request)
+    }
+    /// Sends every later change to `subscriber`, replacing any previous one,
+    /// and returns the state it starts from. Both happen under the queue lock,
+    /// so no change can fall between the snapshot and the subscription.
+    fn watch(&self, subscriber: Subscriber) -> Result<DownloadList, DownloadError> {
+        let mut queue = self.lock()?;
+        queue.subscriber = Some(subscriber);
+        Ok(self.snapshot(&queue))
+    }
+    fn list(&self) -> Result<DownloadList, DownloadError> {
+        Ok(self.snapshot(&*self.lock()?))
+    }
 }
-/// Records the latest progress of a running transfer. Snapshots replace each
-/// other, so memory stays constant however long the download is.
-fn record(state: &Mutex<Option<DownloadStatus>>, id: &str, event: Event) {
-    match event {
-        Event::Phase(phase) => update(state, id, phase, None),
-        Event::Progress(progress) => {
-            if let Ok(mut current) = state.lock() {
-                if let Some(status) = current
-                    .as_mut()
-                    .filter(|status| status.id == id && status.phase == Phase::Downloading)
-                {
+
+/// The view a worker has of its own task.
+#[derive(Clone)]
+pub(crate) struct Task {
+    registry: Arc<Registry>,
+    id: String,
+    cancel: watch::Receiver<bool>,
+}
+impl Task {
+    fn change(&self, always: bool, apply: impl FnOnce(&mut DownloadStatus)) {
+        let Ok(mut queue) = self.registry.lock() else {
+            return;
+        };
+        let Ok(entry) = queue.entry(&self.id) else {
+            return;
+        };
+        if entry.status.phase.terminal() {
+            return;
+        }
+        apply(&mut entry.status);
+        queue.notify(&self.id, always);
+    }
+    /// Records the latest phase or progress. Progress snapshots replace each
+    /// other, so memory stays constant however long the download is.
+    fn event(&self, event: Event) {
+        self.change(false, |status| match event {
+            Event::Phase(phase) => {
+                // Separate streams can emit another download event after
+                // processing; don't let it regress a post-processing status.
+                if !(status.phase == Phase::PostProcessing && phase == Phase::Downloading) {
+                    status.phase = phase;
+                }
+                if status.phase != Phase::Downloading {
+                    // FFmpeg processing has no reliable progress: indeterminate.
+                    status.progress = None;
+                }
+            }
+            Event::Progress(progress) => {
+                if status.phase == Phase::Downloading {
                     status.progress = Some(progress);
                 }
             }
-        }
+        });
     }
-}
-/// Pushes status snapshots to the window that started the task. Phase changes
-/// and the terminal state are always sent; progress is throttled to about four
-/// updates per second. Sends never block the download.
-struct Notifier<S> {
-    state: Arc<Mutex<Option<DownloadStatus>>>,
-    id: String,
-    send: S,
-    last: Mutex<Option<(Phase, std::time::Instant)>>,
-}
-const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
-impl<S: Fn(DownloadStatus)> Notifier<S> {
-    fn event(&self, event: Event) {
-        record(&self.state, &self.id, event);
-        self.emit(false);
+    fn describe(&self, title: Option<String>) {
+        self.change(true, |status| status.title = title);
     }
-    fn emit(&self, always: bool) {
-        let Some(status) = self.state.lock().ok().and_then(|current| {
-            current
-                .as_ref()
-                .filter(|status| status.id == self.id)
-                .cloned()
-        }) else {
-            return;
+    /// Claims the task for publication unless it was cancelled first.
+    fn commit(&self) -> bool {
+        let Ok(mut queue) = self.registry.lock() else {
+            return false;
         };
-        let Ok(mut last) = self.last.lock() else {
-            return;
-        };
-        let now = std::time::Instant::now();
-        let due = match *last {
-            None => true,
-            Some((phase, at)) => {
-                phase != status.phase || now.duration_since(at) >= PROGRESS_INTERVAL
+        match queue.entry(&self.id) {
+            Ok(entry) if !entry.status.phase.terminal() => {
+                entry.status.publishing = true;
+                true
             }
-        };
-        if always || due {
-            *last = Some((status.phase, now));
-            drop(last);
-            (self.send)(status);
+            _ => false,
         }
     }
 }
-/// Claims the task for publication unless it was cancelled first.
-fn commit(state: &Mutex<Option<DownloadStatus>>, id: &str) -> bool {
-    let Ok(mut current) = state.lock() else {
-        return false;
-    };
-    match current
-        .as_mut()
-        .filter(|status| status.id == id && !status.phase.terminal())
-    {
-        Some(status) => {
-            status.publishing = true;
-            true
-        }
-        None => false,
+
+pub(crate) struct DownloadManager {
+    registry: Arc<Registry>,
+}
+impl Default for DownloadManager {
+    fn default() -> Self {
+        Self::new(DEFAULT_CONCURRENCY)
     }
 }
+impl DownloadManager {
+    fn new(limit: usize) -> Self {
+        Self {
+            registry: Arc::new(Registry {
+                queue: Mutex::default(),
+                limit: limit.max(1),
+                launcher: OnceLock::new(),
+            }),
+        }
+    }
+    fn launch_with(&self, launcher: impl FnOnce() -> Launcher) {
+        self.registry.launcher.get_or_init(launcher);
+    }
+}
+impl Drop for DownloadManager {
+    fn drop(&mut self) {
+        // Workers keep the registry alive; stop them with the app.
+        if let Ok(mut queue) = self.registry.queue.lock() {
+            for entry in &mut queue.entries {
+                if let Some(worker) = entry.worker.take() {
+                    worker.abort();
+                }
+            }
+        }
+    }
+}
+
 async fn cancelled(cancel: &mut watch::Receiver<bool>) {
     // A dropped sender is not a cancellation request.
     if cancel.wait_for(|flag| *flag).await.is_err() {
@@ -297,127 +514,96 @@ async fn cancellable<T>(
         value = work => Ok(value),
     }
 }
-fn update(
-    state: &Mutex<Option<DownloadStatus>>,
-    id: &str,
-    phase: Phase,
-    outcome: Option<Result<String, DownloadError>>,
-) {
-    if let Ok(mut current) = state.lock() {
-        if let Some(status) = current
-            .as_mut()
-            .filter(|status| status.id == id && !status.phase.terminal())
-        {
-            // Separate streams can emit another download event after processing;
-            // don't let late progress regress a post-processing status.
-            if !(status.phase == Phase::PostProcessing && phase == Phase::Downloading) {
-                status.phase = phase;
-            }
-            if status.phase != Phase::Downloading {
-                // FFmpeg processing has no reliable progress: show it as indeterminate.
-                status.progress = None;
-            }
-            if let Some(outcome) = outcome {
-                match outcome {
-                    Ok(path) => status.output_path = Some(path),
-                    Err(error) => status.error = Some(error),
-                }
-            }
-        }
-    }
+
+fn launcher<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    destination: Arc<DestinationManager>,
+) -> Launcher {
+    Arc::new(move |request, task| {
+        Box::pin(prepare_and_run(
+            app.clone(),
+            destination.clone(),
+            request,
+            task,
+        ))
+    })
+}
+async fn prepare_and_run<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    destination: Arc<DestinationManager>,
+    request: CreateRequest,
+    task: Task,
+) -> Outcome {
+    let mut cancel = task.cancel.clone();
+    // Preparation only runs bounded child processes with kill_on_drop:
+    // abandoning them on cancellation leaves nothing behind. Destination,
+    // metadata, formats and tools are revalidated when the task starts, not
+    // when it was queued.
+    let root = cancellable(&mut cancel, destination.for_download(&app))
+        .await?
+        .map_err(|_| DownloadError::new(ErrorCode::DestinationUnavailable))?;
+    drop(app);
+    let resolver = LocalExecutables::from_environment();
+    let runner = TokioProcessRunner;
+    let media = cancellable(
+        &mut cancel,
+        YtDlpExtractor::new(&runner, &resolver).extract(&request.url),
+    )
+    .await?
+    .map_err(|_| DownloadError::new(ErrorCode::AnalysisFailed))?;
+    task.describe(media.title.clone());
+    let support = cancellable(&mut cancel, ProcessingSupport::detect(&runner, &resolver)).await?;
+    let intent = execution_intent(&media, request.profile, &support)?;
+    let runtime = cancellable(
+        &mut cancel,
+        crate::js_runtime::select_runtime(&runner, &resolver),
+    )
+    .await?
+    .map_err(|_| DownloadError::new(ErrorCode::UnavailableTools))?;
+    let program = resolver
+        .resolve(Tool::YtDlp)
+        .map_err(|_| DownloadError::new(ErrorCode::UnavailableTools))?;
+    let ffmpeg = processing_path(&intent, &resolver)?;
+    execute(
+        root,
+        media,
+        intent,
+        request.url,
+        program,
+        runtime.argument,
+        ffmpeg,
+        cancel,
+        |event| task.event(event),
+        || task.commit(),
+    )
+    .await
 }
 
 #[tauri::command]
 pub(crate) async fn create_download<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     mut request: CreateRequest,
-    on_event: tauri::ipc::Channel<DownloadStatus>,
     downloads: tauri::State<'_, DownloadManager>,
     destination: tauri::State<'_, Arc<DestinationManager>>,
 ) -> Result<DownloadStatus, DownloadError> {
-    // Cheap syntax policy before reserving a task. Full DNS/metadata/format and
-    // destination validation happen inside the Rust-owned preparation task.
+    // Cheap syntax policy before queueing. Full DNS/metadata/format and
+    // destination validation happen when the task starts.
     crate::url_policy::media_url(&request.url)
         .ok_or_else(|| DownloadError::new(ErrorCode::InvalidUrl))?;
     request.url = request.url.trim().to_owned();
-    let mut worker_slot = downloads
-        .worker
-        .lock()
-        .map_err(|_| DownloadError::new(ErrorCode::ProcessFailed))?;
-    let status = downloads.begin(request.profile)?;
-    let state = downloads.status.clone();
-    let id = status.id.clone();
-    let destination = destination.inner().clone();
-    let (sender, mut cancel) = watch::channel(false);
-    *downloads
-        .cancel
-        .lock()
-        .map_err(|_| DownloadError::new(ErrorCode::ProcessFailed))? = Some((id.clone(), sender));
-    let notifier = Notifier {
-        state,
-        id,
-        send: move |status| {
-            // The window may be gone or reloaded; the task must go on regardless.
-            let _ = on_event.send(status);
-        },
-        last: Mutex::new(None),
-    };
-    let worker = tauri::async_runtime::spawn(async move {
-        let (state, id) = (&notifier.state, &notifier.id);
-        let outcome = async {
-            // Preparation only runs bounded child processes with kill_on_drop:
-            // abandoning them on cancellation leaves nothing behind.
-            let root = cancellable(&mut cancel, destination.for_download(&app))
-                .await?
-                .map_err(|_| DownloadError::new(ErrorCode::DestinationUnavailable))?;
-            drop(app);
-            let resolver = LocalExecutables::from_environment();
-            let runner = TokioProcessRunner;
-            let media = cancellable(
-                &mut cancel,
-                YtDlpExtractor::new(&runner, &resolver).extract(&request.url),
-            )
-            .await?
-            .map_err(|_| DownloadError::new(ErrorCode::AnalysisFailed))?;
-            let support =
-                cancellable(&mut cancel, ProcessingSupport::detect(&runner, &resolver)).await?;
-            let intent = execution_intent(&media, request.profile, &support)?;
-            let runtime = cancellable(
-                &mut cancel,
-                crate::js_runtime::select_runtime(&runner, &resolver),
-            )
-            .await?
-            .map_err(|_| DownloadError::new(ErrorCode::UnavailableTools))?;
-            let program = resolver
-                .resolve(Tool::YtDlp)
-                .map_err(|_| DownloadError::new(ErrorCode::UnavailableTools))?;
-            let ffmpeg = processing_path(&intent, &resolver)?;
-            execute(
-                root,
-                media,
-                intent,
-                request.url,
-                program,
-                runtime.argument,
-                ffmpeg,
-                cancel,
-                |event| notifier.event(event),
-                || commit(state, id),
-            )
-            .await
-        }
-        .await;
-        let phase = if outcome.is_ok() {
-            Phase::Completed
-        } else {
-            Phase::Failed
-        };
-        // A cancelled task is already terminal, so this cannot overwrite it.
-        update(state, id, phase, Some(outcome));
-        notifier.emit(true);
-    });
-    *worker_slot = Some(worker);
-    Ok(status)
+    downloads.launch_with(|| launcher(app, destination.inner().clone()));
+    downloads.registry.enqueue(request)
+}
+
+#[tauri::command]
+pub(crate) async fn retry_download<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    download_id: String,
+    downloads: tauri::State<'_, DownloadManager>,
+    destination: tauri::State<'_, Arc<DestinationManager>>,
+) -> Result<DownloadStatus, DownloadError> {
+    downloads.launch_with(|| launcher(app, destination.inner().clone()));
+    downloads.registry.retry(&download_id)
 }
 
 #[tauri::command]
@@ -425,7 +611,7 @@ pub(crate) fn cancel_download(
     download_id: String,
     downloads: tauri::State<'_, DownloadManager>,
 ) -> Result<DownloadStatus, DownloadError> {
-    downloads.cancel(&download_id)
+    downloads.registry.cancel(&download_id)
 }
 
 #[tauri::command]
@@ -433,7 +619,27 @@ pub(crate) fn get_download_status(
     download_id: String,
     downloads: tauri::State<'_, DownloadManager>,
 ) -> Result<DownloadStatus, DownloadError> {
-    downloads.query(&download_id)
+    downloads.registry.query(&download_id)
+}
+
+/// Subscribes the calling window to every task change. The channel is bound
+/// to that webview; a reloaded window subscribes again and replaces it.
+#[tauri::command]
+pub(crate) fn watch_downloads(
+    on_event: tauri::ipc::Channel<DownloadStatus>,
+    downloads: tauri::State<'_, DownloadManager>,
+) -> Result<DownloadList, DownloadError> {
+    downloads.registry.watch(Box::new(move |status| {
+        // The window may be gone or reloaded; tasks go on regardless.
+        let _ = on_event.send(status);
+    }))
+}
+
+#[tauri::command]
+pub(crate) fn list_downloads(
+    downloads: tauri::State<'_, DownloadManager>,
+) -> Result<DownloadList, DownloadError> {
+    downloads.registry.list()
 }
 
 fn processing_path(

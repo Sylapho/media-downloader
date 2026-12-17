@@ -11,7 +11,12 @@ import rawFixture from "../../src-tauri/tests/fixtures/media-preview.json";
 import type { MediaInfo } from "./media-info";
 import Page from "../routes/+page.svelte";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  Channel: class {
+    onmessage = () => {};
+  },
+}));
 const fixture = rawFixture as MediaInfo &
   Pick<typeof rawFixture, "title" | "thumbnail">;
 
@@ -304,6 +309,9 @@ describe("media preview", () => {
       screen.getByRole("button", { name: "View downloads" }),
     );
     expect(screen.getByText("Your queue is clear")).toBeTruthy();
+    expect(invoke).toHaveBeenLastCalledWith("watch_downloads", {
+      onEvent: expect.anything(),
+    });
     request.resolve(fixture);
     await fireEvent.click(
       screen.getByRole("button", { name: "Back to new media" }),
@@ -311,6 +319,6 @@ describe("media preview", () => {
     expect(
       await screen.findByRole("heading", { name: fixture.title }),
     ).toBeTruthy();
-    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledTimes(2);
   });
 });

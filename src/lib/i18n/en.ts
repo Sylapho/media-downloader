@@ -34,8 +34,8 @@ export const en = {
     "Public media only. Analysis fetches metadata; it does not start a download.",
 
   "home.downloads.heading": "Downloads",
-  "home.downloads.latest": "Latest download available",
-  "home.downloads.none": "No downloads yet",
+  "home.downloads.none": "Queued and recent downloads",
+  "home.downloads.summary": "{active} in progress · {total} in this session",
   "home.downloads.view": "View downloads",
   "home.download.starting": "Starting…",
   "home.download.start": "Download selected output",
@@ -43,8 +43,10 @@ export const en = {
 
   "queue.heading": "Your queue is clear",
   "queue.body":
-    "Preview a public media URL, choose an output and start one download. Your current download status will appear here.",
+    "Preview a public media URL, choose an output and start a download. Queued and recent downloads appear here.",
   "queue.back": "Back to new media",
+  "queue.list": "Download list",
+  "queue.slots": "{running} of {limit} running · {queued} waiting",
 
   "settings.language.heading": "Language",
   "settings.language.description":
@@ -132,8 +134,9 @@ export const en = {
   "processing.wav":
     "FFmpeg WAV output. Decoding lossy audio does not restore lost detail; the file can be much larger.",
 
-  "download.heading": "Current download",
+  "download.heading": "Latest download",
   "download.phase.preparing": "Preparing download",
+  "download.phase.queued": "Waiting in queue",
   "download.phase.downloading": "Downloading",
   "download.phase.post_processing": "Processing output",
   "download.phase.completed": "Download completed",
@@ -153,20 +156,28 @@ export const en = {
   "download.progress.stream": "Stream {current} of {total}",
   "download.preparing":
     "Rechecking the media, output choice and saved destination.",
+  "download.queued": "Starts automatically when a download slot is free.",
   "download.postProcessing":
     "Waiting for processing and safe file publication to finish.",
   "download.failed":
     "The download failed. Check your destination and tools, then try again.",
   "download.note":
-    "One download at a time. This session keeps the latest task; closing the app stops unfinished work.",
-  "download.check": "Check status",
+    "Up to {limit} downloads run at once; the others wait in order. This session keeps recent downloads; closing the app stops unfinished work.",
   "download.openSettings": "Open settings",
+  "download.retry": "Retry",
+  "download.retrying": "Retrying…",
   "download.error.refresh":
-    "Could not refresh the download status. Check the desktop connection and try again.",
+    "Could not refresh the download queue. Check the desktop connection; updates resume automatically.",
   "download.error.cancel":
     "Could not cancel the download. Check its status and try again.",
   "download.error.start":
     "Could not start the download. Check the media selection, destination and tools in Settings, then try again.",
+  "download.error.busy":
+    "The download queue is full. Wait for a download to finish or cancel one, then try again.",
+  "download.error.retry":
+    "Could not retry the download. Check that it is still listed, then try again.",
+  "download.error.connect":
+    "Could not load the download queue. Open Downloads again or restart the app.",
 
   "destination.heading": "Download destination",
   "destination.help":

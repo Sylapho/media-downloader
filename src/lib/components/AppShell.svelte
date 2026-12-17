@@ -7,15 +7,25 @@
   import DestinationSettings from "$lib/components/DestinationSettings.svelte";
   import MediaPreview from "$lib/components/MediaPreview.svelte";
   import { createMediaPreview } from "$lib/media-preview.svelte";
-  import { createDownload } from "$lib/download.svelte";
+  import {
+    createDownloads,
+    running,
+    type DownloadStatus as DownloadTask,
+  } from "$lib/download.svelte";
   import DownloadStatus from "$lib/components/DownloadStatus.svelte";
   import LanguageSettings from "$lib/components/LanguageSettings.svelte";
   import { t } from "$lib/i18n.svelte";
 
   let view = $state<"new" | "downloads" | "settings">("new");
   const preview = createMediaPreview();
-  const download = createDownload();
-  onDestroy(download.dispose);
+  const downloads = createDownloads();
+  onDestroy(downloads.dispose);
+  const active = $derived(downloads.tasks.filter(running).length);
+  const queued = $derived(
+    downloads.tasks.filter((task) => task.phase === "queued").length,
+  );
+  /** Newest first for reading; Rust still runs them oldest first. */
+  const newestFirst = $derived([...downloads.tasks].reverse());
   let heading: HTMLHeadingElement;
 
   const navigation = [
@@ -26,6 +36,9 @@
 
   async function navigate(next: typeof view) {
     view = next;
+    // Rebuilds the queue from Rust state on demand, also after a reload;
+    // nothing is requested or watched before downloads are used.
+    if (next === "downloads") void downloads.connect();
     await tick();
     heading?.focus();
   }
@@ -35,6 +48,17 @@
     void preview.analyze();
   }
 </script>
+
+{#snippet card(task: DownloadTask)}
+  <DownloadStatus
+    status={task}
+    error={downloads.failure(task.id)}
+    action={downloads.action(task.id)}
+    oncancel={() => void downloads.cancel(task.id)}
+    onretry={() => void downloads.retry(task.id)}
+    onsettings={() => navigate("settings")}
+  />
+{/snippet}
 
 <svelte:head>
   <title>{t("app.title")}</title>
@@ -190,8 +214,11 @@
                 {t("home.downloads.heading")}
               </h2>
               <p class="mt-1 text-xs text-muted-foreground">
-                {download.status
-                  ? t("home.downloads.latest")
+                {downloads.tasks.length
+                  ? t("home.downloads.summary", {
+                      active: active + queued,
+                      total: downloads.tasks.length,
+                    })
                   : t("home.downloads.none")}
               </p>
             </div>
@@ -204,11 +231,11 @@
         {#if preview.media && preview.downloadRequest}
           <div class="mt-4 flex flex-wrap items-center gap-3">
             <Button
-              disabled={download.active}
+              disabled={downloads.starting}
               onclick={() =>
-                download.start(preview.url, preview.downloadRequest!.profile)}
+                downloads.start(preview.url, preview.downloadRequest!.profile)}
             >
-              <Icon name="download" class="size-4" />{download.starting
+              <Icon name="download" class="size-4" />{downloads.starting
                 ? t("home.download.starting")
                 : t("home.download.start")}
             </Button>
@@ -217,30 +244,39 @@
             </p>
           </div>
         {/if}
-        {#if download.error && !download.status}<p
-            role="alert"
-            class="mt-3 text-sm"
-          >
-            {download.error}
+        {#if downloads.error}<p role="alert" class="mt-3 text-sm">
+            {downloads.error}
           </p>{/if}
-        {#if download.status}<DownloadStatus
-            status={download.status}
-            error={download.error}
-            cancelling={download.cancelling}
-            oncheck={() => void download.check()}
-            oncancel={() => void download.cancel()}
-            onsettings={() => navigate("settings")}
-          />{/if}
+        {#if downloads.latest}
+          <section aria-labelledby="latest-download-heading" class="mt-5">
+            <h2 id="latest-download-heading" class="font-medium">
+              {t("download.heading")}
+            </h2>
+            <div class="mt-3">
+              {@render card(downloads.latest)}
+            </div>
+          </section>
+        {/if}
       {:else if view === "downloads"}
-        {#if download.status}
-          <DownloadStatus
-            status={download.status}
-            error={download.error}
-            cancelling={download.cancelling}
-            oncheck={() => void download.check()}
-            oncancel={() => void download.cancel()}
-            onsettings={() => navigate("settings")}
-          />
+        {#if downloads.error}<p role="alert" class="mb-4 text-sm">
+            {downloads.error}
+          </p>{/if}
+        {#if downloads.tasks.length}
+          <p class="text-sm font-medium tabular-nums">
+            {t("queue.slots", {
+              running: active,
+              limit: downloads.limit,
+              queued,
+            })}
+          </p>
+          <p class="mt-1 text-xs text-muted-foreground">
+            {t("download.note", { limit: downloads.limit })}
+          </p>
+          <ul aria-label={t("queue.list")} class="mt-4 grid gap-3">
+            {#each newestFirst as task (task.id)}
+              <li>{@render card(task)}</li>
+            {/each}
+          </ul>
         {:else}
           <section
             aria-labelledby="queue-heading"
