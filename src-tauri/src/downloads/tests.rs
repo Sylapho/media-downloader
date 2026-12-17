@@ -68,50 +68,6 @@ fn tool() -> &'static Path {
 }
 
 #[test]
-fn task_ids_are_opaque_stable_and_only_one_download_can_run() {
-    let manager = DownloadManager::default();
-    let first = manager.begin(DownloadProfile::BestVideo).unwrap();
-    assert_eq!(first.id.len(), 32);
-    assert!(first.id.bytes().all(|b| b.is_ascii_hexdigit()));
-    assert_eq!(manager.query(&first.id).unwrap().phase, Phase::Preparing);
-    assert_eq!(
-        manager
-            .begin(DownloadProfile::SourceAudio)
-            .unwrap_err()
-            .code,
-        ErrorCode::Busy
-    );
-    assert_eq!(
-        manager.query("unknown").unwrap_err().code,
-        ErrorCode::NotFound
-    );
-    update(&manager.status, &first.id, Phase::Downloading, None);
-    update(
-        &manager.status,
-        "wrong-id",
-        Phase::Completed,
-        Some(Ok("wrong".into())),
-    );
-    assert_eq!(manager.query(&first.id).unwrap().phase, Phase::Downloading);
-    update(
-        &manager.status,
-        &first.id,
-        Phase::Failed,
-        Some(Err(DownloadError::new(ErrorCode::ProcessFailed))),
-    );
-    update(
-        &manager.status,
-        &first.id,
-        Phase::Completed,
-        Some(Ok("wrong".into())),
-    );
-    assert_eq!(manager.query(&first.id).unwrap().phase, Phase::Failed);
-    assert!(manager.query(&first.id).unwrap().output_path.is_none());
-    let next = manager.begin(DownloadProfile::SourceAudio).unwrap();
-    assert_ne!(next.id, first.id);
-}
-
-#[test]
 fn requests_and_arguments_cannot_supply_paths_selectors_shells_or_secrets() {
     for extra in ["path", "flags", "formatSelector", "output", "cookies"] {
         let mut request =
@@ -431,11 +387,11 @@ fn registered_download_commands_validate_requests_and_report_a_failed_rust_task(
     let error = ipc(
         &window,
         "create_download",
-        serde_json::json!({"request":{"url":"file:///private", "profile":"best_video"},"onEvent":"__CHANNEL__:1"}),
+        serde_json::json!({"request":{"url":"file:///private", "profile":"best_video"}}),
     )
     .unwrap_err();
     assert_eq!(error["code"], "invalid_url");
-    let error = ipc(&window, "create_download", serde_json::json!({"request":{"url":"https://example.org/media", "profile":"best_video", "flags":["--exec=calc"], "path":temp.0},"onEvent":"__CHANNEL__:1"})).unwrap_err();
+    let error = ipc(&window, "create_download", serde_json::json!({"request":{"url":"https://example.org/media", "profile":"best_video", "flags":["--exec=calc"], "path":temp.0}})).unwrap_err();
     assert!(
         error.is_string(),
         "unknown request properties are rejected by typed deserialization"
@@ -443,7 +399,7 @@ fn registered_download_commands_validate_requests_and_report_a_failed_rust_task(
     let created = ipc(
         &window,
         "create_download",
-        serde_json::json!({"request":{"url":"https://example.org/media", "profile":"best_video"},"onEvent":"__CHANNEL__:1"}),
+        serde_json::json!({"request":{"url":"https://example.org/media", "profile":"best_video"}}),
     )
     .unwrap();
     assert_eq!(created["phase"], "preparing");
@@ -478,6 +434,37 @@ fn registered_download_commands_validate_requests_and_report_a_failed_rust_task(
     )
     .unwrap_err();
     assert_eq!(error["code"], "not_found");
+    // A reloaded window rebuilds the queue from Rust state.
+    let list = ipc(
+        &window,
+        "watch_downloads",
+        serde_json::json!({"onEvent":"__CHANNEL__:2"}),
+    )
+    .unwrap();
+    assert_eq!(list["limit"], DEFAULT_CONCURRENCY);
+    assert_eq!(list["tasks"][0]["id"], id);
+    assert_eq!(list["tasks"][0]["url"], "https://example.org/media");
+    // Retrying queues a new task with the same request; the failed one stays.
+    let retried = ipc(
+        &window,
+        "retry_download",
+        serde_json::json!({"downloadId":id}),
+    )
+    .unwrap();
+    let retried_id = retried["id"].as_str().unwrap();
+    assert_ne!(retried_id, id);
+    assert_eq!(retried["profile"], "best_video");
+    let status = await_status(&window, retried_id, 5);
+    assert_eq!(status["error"]["code"], "destination_unavailable");
+    let list = ipc(&window, "list_downloads", serde_json::json!({})).unwrap();
+    assert_eq!(list["tasks"].as_array().unwrap().len(), 2);
+    let error = ipc(
+        &window,
+        "retry_download",
+        serde_json::json!({"downloadId":"unknown"}),
+    )
+    .unwrap_err();
+    assert_eq!(error["code"], "not_found");
 }
 
 #[test]
@@ -507,7 +494,7 @@ fn authorized_public_download_ipc_integration() {
     let created = ipc(
         &window,
         "create_download",
-        serde_json::json!({"request":{"url":url,"profile":"source_audio"},"onEvent":"__CHANNEL__:1"}),
+        serde_json::json!({"request":{"url":url,"profile":"source_audio"}}),
     )
     .unwrap();
     let id = created["id"].as_str().unwrap();
@@ -799,147 +786,375 @@ async fn streamed_progress_reaches_the_owning_task_only_while_downloading() {
         Some(&Event::Phase(Phase::PostProcessing)),
         "publication follows the transfer"
     );
+}
 
-    let manager = DownloadManager::default();
-    let task = manager.begin(DownloadProfile::BestVideo).unwrap();
-    let sample = stream::progress(b"1|2|NA|NA|NA|mp4", &[]).unwrap();
-    // Progress before the transfer starts, or for another task, is ignored.
-    record(&manager.status, &task.id, Event::Progress(sample.clone()));
-    assert!(manager.query(&task.id).unwrap().progress.is_none());
-    record(&manager.status, &task.id, Event::Phase(Phase::Downloading));
-    record(&manager.status, "old-task", Event::Progress(sample.clone()));
-    assert!(manager.query(&task.id).unwrap().progress.is_none());
-    record(&manager.status, &task.id, Event::Progress(sample.clone()));
-    assert_eq!(
-        manager.query(&task.id).unwrap().progress,
-        Some(sample.clone())
-    );
-    // FFmpeg processing is indeterminate: progress is cleared, and late
-    // download progress can neither regress the phase nor reappear.
-    record(
-        &manager.status,
-        &task.id,
-        Event::Phase(Phase::PostProcessing),
-    );
-    record(&manager.status, &task.id, Event::Phase(Phase::Downloading));
-    record(&manager.status, &task.id, Event::Progress(sample));
-    let status = manager.query(&task.id).unwrap();
-    assert_eq!(status.phase, Phase::PostProcessing);
-    assert!(status.progress.is_none());
+/// Fake work controlled by the test: each started task waits for the outcome
+/// given to `finish`, or for its cancellation.
+#[derive(Default)]
+struct Fake {
+    started: Mutex<Vec<String>>,
+    tasks: Mutex<Vec<Task>>,
+    outcomes: Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<Outcome>>>,
+}
+impl Fake {
+    fn manager(self: &Arc<Self>, limit: usize) -> DownloadManager {
+        let manager = DownloadManager::new(limit);
+        let fake = self.clone();
+        manager.launch_with(|| {
+            Arc::new(move |_request: CreateRequest, task: Task| -> Run {
+                let (sender, outcome) = tokio::sync::oneshot::channel();
+                fake.started.lock().unwrap().push(task.id.clone());
+                fake.tasks.lock().unwrap().push(task.clone());
+                fake.outcomes
+                    .lock()
+                    .unwrap()
+                    .insert(task.id.clone(), sender);
+                let mut cancel = task.cancel.clone();
+                Box::pin(async move {
+                    cancellable(&mut cancel, async {
+                        outcome
+                            .await
+                            .unwrap_or(Err(DownloadError::new(ErrorCode::ProcessFailed)))
+                    })
+                    .await?
+                })
+            })
+        });
+        manager
+    }
+    fn started(&self) -> Vec<String> {
+        self.started.lock().unwrap().clone()
+    }
+    fn task(&self, id: &str) -> Task {
+        self.tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|task| task.id == id)
+            .unwrap()
+            .clone()
+    }
+    fn finish(&self, id: &str, outcome: Outcome) {
+        let sender = self.outcomes.lock().unwrap().remove(id).unwrap();
+        sender.send(outcome).unwrap();
+    }
+}
+fn request(n: usize) -> CreateRequest {
+    CreateRequest {
+        url: format!("https://example.org/media/{n}"),
+        profile: DownloadProfile::BestVideo,
+    }
+}
+fn eventually(mut condition: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "condition not reached"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+fn running(manager: &DownloadManager) -> usize {
+    manager
+        .registry
+        .queue
+        .lock()
+        .unwrap()
+        .entries
+        .iter()
+        .filter(|entry| entry.running)
+        .count()
 }
 
 #[test]
-fn notifications_are_throttled_but_phase_changes_and_terminal_states_are_sent() {
-    let manager = DownloadManager::default();
-    let task = manager.begin(DownloadProfile::BestVideo).unwrap();
-    let sent = Mutex::new(Vec::new());
-    let notifier = Notifier {
-        state: manager.status.clone(),
-        id: task.id.clone(),
-        send: |status: DownloadStatus| sent.lock().unwrap().push(status),
-        last: Mutex::new(None),
-    };
-    notifier.event(Event::Phase(Phase::Downloading));
+fn queue_starts_at_most_the_limit_in_fifo_order_and_frees_finished_slots() {
+    let fake = Arc::new(Fake::default());
+    let manager = fake.manager(2);
+    let registry = &manager.registry;
+    let tasks: Vec<_> = (0..4)
+        .map(|n| registry.enqueue(request(n)).unwrap())
+        .collect();
+    for task in &tasks {
+        assert_eq!(task.id.len(), 32);
+        assert!(task.id.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(task.title.is_none() && task.output_path.is_none());
+    }
+    assert_eq!(
+        tasks.iter().map(|task| task.phase).collect::<Vec<_>>(),
+        [
+            Phase::Preparing,
+            Phase::Preparing,
+            Phase::Queued,
+            Phase::Queued
+        ]
+    );
+    assert_eq!(fake.started(), [tasks[0].id.clone(), tasks[1].id.clone()]);
+    assert_eq!(running(&manager), 2);
+
+    // A completed task frees its slot for the oldest queued one.
+    fake.finish(&tasks[0].id, Ok("done".into()));
+    eventually(|| fake.started().len() == 3);
+    assert_eq!(fake.started()[2], tasks[2].id);
+    let done = registry.query(&tasks[0].id).unwrap();
+    assert_eq!(
+        (done.phase, done.output_path.as_deref()),
+        (Phase::Completed, Some("done"))
+    );
+    // So does a failed one.
+    fake.finish(
+        &tasks[1].id,
+        Err(DownloadError::new(ErrorCode::ProcessFailed)),
+    );
+    eventually(|| fake.started().len() == 4);
+    assert_eq!(fake.started()[3], tasks[3].id);
+    let failed = registry.query(&tasks[1].id).unwrap();
+    assert_eq!(failed.phase, Phase::Failed);
+    assert_eq!(failed.error.unwrap().code, ErrorCode::ProcessFailed);
+    assert!(failed.output_path.is_none());
+    assert_eq!(running(&manager), 2);
+
+    // A late outcome cannot rewrite a finished task.
+    registry.finish(
+        &tasks[0].id,
+        Err(DownloadError::new(ErrorCode::ProcessFailed)),
+    );
+    assert_eq!(
+        registry.query(&tasks[0].id).unwrap().phase,
+        Phase::Completed
+    );
+    let list = registry.list().unwrap();
+    assert_eq!(list.limit, 2);
+    assert_eq!(
+        list.tasks.iter().map(|task| &task.id).collect::<Vec<_>>(),
+        tasks.iter().map(|task| &task.id).collect::<Vec<_>>(),
+        "oldest first"
+    );
+    assert_eq!(
+        registry.query("unknown").unwrap_err().code,
+        ErrorCode::NotFound
+    );
+}
+
+#[test]
+fn cancellation_never_starts_queued_tasks_and_never_overrides_terminal_or_publishing_ones() {
+    let fake = Arc::new(Fake::default());
+    let manager = fake.manager(1);
+    let registry = &manager.registry;
+    assert_eq!(
+        registry.cancel("unknown").unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    let [first, second, third] = [0, 1, 2].map(|n| registry.enqueue(request(n)).unwrap());
+    assert_eq!(registry.cancel(&second.id).unwrap().phase, Phase::Cancelled);
+    // A running task shows as cancelled at once; its slot is freed only when
+    // its worker has exited, and the cancelled queued task is skipped.
+    let worker = fake.task(&first.id);
+    assert_eq!(registry.cancel(&first.id).unwrap().phase, Phase::Cancelled);
+    assert!(*worker.cancel.borrow(), "the worker was signalled");
+    eventually(|| fake.started().len() == 2);
+    assert_eq!(fake.started(), [first.id.clone(), third.id.clone()]);
+    assert_eq!(registry.query(&second.id).unwrap().phase, Phase::Cancelled);
+    assert!(!worker.commit(), "a cancelled task cannot be published");
+
+    // Many rapid, concurrent cancellations: one consistent terminal state.
+    let registry = manager.registry.clone();
+    let threads: Vec<_> = (0..16)
+        .map(|_| {
+            let registry = registry.clone();
+            let id = third.id.clone();
+            std::thread::spawn(move || registry.cancel(&id).unwrap().phase)
+        })
+        .collect();
+    for thread in threads {
+        assert_eq!(thread.join().unwrap(), Phase::Cancelled);
+    }
+    let status = registry.query(&third.id).unwrap();
+    assert!(status.output_path.is_none() && status.progress.is_none());
+
+    // Once publication is claimed, cancel reports the task unchanged.
+    let fourth = registry.enqueue(request(3)).unwrap();
+    eventually(|| fake.started().len() == 3);
+    let task = fake.task(&fourth.id);
+    task.event(Event::Phase(Phase::Downloading));
+    assert!(task.commit());
+    assert_eq!(
+        registry.cancel(&fourth.id).unwrap().phase,
+        Phase::Downloading
+    );
+    fake.finish(&fourth.id, Ok("done".into()));
+    eventually(|| registry.query(&fourth.id).unwrap().phase.terminal());
+    let done = registry.cancel(&fourth.id).unwrap();
+    assert_eq!(
+        (done.phase, done.output_path.as_deref()),
+        (Phase::Completed, Some("done"))
+    );
+}
+
+#[test]
+fn concurrent_submissions_respect_the_limit_and_the_unfinished_cap() {
+    let fake = Arc::new(Fake::default());
+    let manager = fake.manager(2);
+    let registry = manager.registry.clone();
+    let threads: Vec<_> = (0..MAX_UNFINISHED + 4)
+        .map(|n| {
+            let registry = registry.clone();
+            std::thread::spawn(move || registry.enqueue(request(n)))
+        })
+        .collect();
+    let results: Vec<_> = threads
+        .into_iter()
+        .map(|thread| thread.join().unwrap())
+        .collect();
+    let accepted: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+    assert_eq!(accepted.len(), MAX_UNFINISHED);
+    assert!(results
+        .iter()
+        .filter_map(|r| r.as_ref().err())
+        .all(|error| error.code == ErrorCode::Busy));
+    let mut ids: Vec<_> = accepted.iter().map(|task| task.id.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), MAX_UNFINISHED, "no duplicated task");
+    assert_eq!(fake.started().len(), 2, "no duplicated start");
+    assert_eq!(running(&manager), 2);
+    let list = registry.list().unwrap();
+    assert_eq!(list.tasks.len(), MAX_UNFINISHED);
+    assert_eq!(
+        list.tasks
+            .iter()
+            .filter(|task| task.phase == Phase::Queued)
+            .count(),
+        MAX_UNFINISHED - 2
+    );
+    // Cancelling everything makes room again without starting cancelled work.
+    for id in &ids {
+        registry.cancel(id).unwrap();
+    }
+    eventually(|| running(&manager) == 0);
+    assert_eq!(fake.started().len(), 2);
+    registry.enqueue(request(99)).unwrap();
+    eventually(|| fake.started().len() == 3);
+}
+
+#[test]
+fn retry_requeues_only_failed_or_cancelled_tasks_and_old_tasks_are_forgotten() {
+    let fake = Arc::new(Fake::default());
+    let manager = fake.manager(1);
+    let registry = &manager.registry;
+    let first = registry.enqueue(request(0)).unwrap();
+    assert_eq!(
+        registry.retry(&first.id).unwrap_err().code,
+        ErrorCode::NotRetryable
+    );
+    fake.finish(&first.id, Err(DownloadError::new(ErrorCode::Timeout)));
+    eventually(|| registry.query(&first.id).unwrap().phase == Phase::Failed);
+    let retried = registry.retry(&first.id).unwrap();
+    assert_ne!(retried.id, first.id);
+    assert_eq!(
+        (retried.url.as_str(), retried.profile, retried.phase),
+        (first.url.as_str(), first.profile, Phase::Preparing)
+    );
+    fake.finish(&retried.id, Ok("done".into()));
+    eventually(|| registry.query(&retried.id).unwrap().phase == Phase::Completed);
+    assert_eq!(
+        registry.retry(&retried.id).unwrap_err().code,
+        ErrorCode::NotRetryable,
+        "a completed file is never downloaded again by retry"
+    );
+    assert_eq!(
+        registry.retry("unknown").unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    // Memory stays bounded: only the latest finished tasks are kept.
+    for n in 0..MAX_FINISHED + 10 {
+        let task = registry.enqueue(request(n)).unwrap();
+        registry.cancel(&task.id).unwrap();
+        eventually(|| running(&manager) == 0);
+    }
+    let list = registry.list().unwrap();
+    assert_eq!(list.tasks.len(), MAX_FINISHED);
+    assert_eq!(
+        registry.query(&first.id).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+}
+
+#[test]
+fn watched_snapshots_are_throttled_but_phase_changes_and_terminal_states_are_sent() {
+    let fake = Arc::new(Fake::default());
+    let manager = fake.manager(1);
+    let registry = &manager.registry;
+    let sent = Arc::new(Mutex::new(Vec::<DownloadStatus>::new()));
+    let sink = sent.clone();
+    let initial = registry
+        .watch(Box::new(move |status| sink.lock().unwrap().push(status)))
+        .unwrap();
+    assert_eq!((initial.limit, initial.tasks.len()), (1, 0));
+    let created = registry.enqueue(request(0)).unwrap();
+    let task = fake.task(&created.id);
+    let sample = stream::progress(b"1|2|NA|NA|NA|mp4", &[]).unwrap();
+    // Progress before the transfer starts is ignored.
+    task.event(Event::Progress(sample.clone()));
+    assert!(registry.query(&created.id).unwrap().progress.is_none());
+    task.describe(Some("Title".into()));
+    task.event(Event::Phase(Phase::Downloading));
     for downloaded in 0..1000 {
         let line = format!("{downloaded}|1000|NA|NA|NA|mp4");
-        notifier.event(Event::Progress(
+        task.event(Event::Progress(
             stream::progress(line.as_bytes(), &[]).unwrap(),
         ));
     }
-    // A burst of 1000 progress lines yields one snapshot, not 1000.
-    assert_eq!(sent.lock().unwrap().len(), 1);
+    // A burst of 1000 progress lines right after the phase change sends nothing more.
+    assert_eq!(sent.lock().unwrap().len(), 4);
     std::thread::sleep(PROGRESS_INTERVAL);
-    notifier.event(Event::Progress(
+    task.event(Event::Progress(
         stream::progress(b"999|1000|NA|NA|NA|mp4", &[]).unwrap(),
     ));
-    assert_eq!(sent.lock().unwrap().len(), 2);
     assert_eq!(
-        sent.lock().unwrap()[1]
+        sent.lock().unwrap()[4]
             .progress
             .as_ref()
             .unwrap()
             .downloaded_bytes,
         999
     );
-    notifier.event(Event::Phase(Phase::PostProcessing));
-    update(
-        &manager.status,
-        &task.id,
-        Phase::Completed,
-        Some(Ok("done".into())),
-    );
-    notifier.emit(true);
+    // FFmpeg processing is indeterminate: progress is cleared, and late
+    // download progress can neither regress the phase nor reappear.
+    task.event(Event::Phase(Phase::PostProcessing));
+    task.event(Event::Phase(Phase::Downloading));
+    task.event(Event::Progress(sample));
+    let status = registry.query(&created.id).unwrap();
+    assert_eq!(status.phase, Phase::PostProcessing);
+    assert!(status.progress.is_none());
+    assert_eq!(status.title.as_deref(), Some("Title"));
+    fake.finish(&created.id, Ok("done".into()));
+    eventually(|| registry.query(&created.id).unwrap().phase.terminal());
     let phases: Vec<_> = sent.lock().unwrap().iter().map(|s| s.phase).collect();
     assert_eq!(
         phases,
         [
+            Phase::Queued,
+            Phase::Preparing,
+            Phase::Preparing,
             Phase::Downloading,
             Phase::Downloading,
             Phase::PostProcessing,
             Phase::Completed
         ]
     );
-    // A newer task makes the old notifier silent.
-    manager.begin(DownloadProfile::SourceAudio).unwrap();
-    notifier.emit(true);
-    assert_eq!(sent.lock().unwrap().len(), 4);
-}
-
-#[test]
-fn cancellation_is_idempotent_and_never_overrides_terminal_or_publishing_tasks() {
-    let manager = std::sync::Arc::new(DownloadManager::default());
-    assert_eq!(
-        manager.cancel("unknown").unwrap_err().code,
-        ErrorCode::NotFound
-    );
-    let task = manager.begin(DownloadProfile::BestVideo).unwrap();
-    let (sender, mut receiver) = watch::channel(false);
-    *manager.cancel.lock().unwrap() = Some((task.id.clone(), sender));
-    record(&manager.status, &task.id, Event::Phase(Phase::Downloading));
-    // Many rapid, concurrent cancellations: one consistent terminal state.
-    let threads: Vec<_> = (0..16)
-        .map(|_| {
-            let manager = manager.clone();
-            let id = task.id.clone();
-            std::thread::spawn(move || manager.cancel(&id).unwrap().phase)
-        })
-        .collect();
-    for thread in threads {
-        assert_eq!(thread.join().unwrap(), Phase::Cancelled);
-    }
-    assert!(*receiver.borrow_and_update(), "the worker was signalled");
-    // The worker's late outcome cannot overwrite the cancellation.
-    assert!(!commit(&manager.status, &task.id));
-    update(
-        &manager.status,
-        &task.id,
-        Phase::Completed,
-        Some(Ok("late".into())),
-    );
-    let status = manager.query(&task.id).unwrap();
-    assert_eq!(status.phase, Phase::Cancelled);
-    assert!(status.output_path.is_none() && status.progress.is_none());
-    // Cancelled is terminal: a new download may start.
-    let next = manager.begin(DownloadProfile::SourceAudio).unwrap();
-    assert_eq!(
-        manager.cancel(&task.id).unwrap_err().code,
-        ErrorCode::NotFound
-    );
-    // Once publication is claimed, cancel reports the task unchanged.
-    record(&manager.status, &next.id, Event::Phase(Phase::Downloading));
-    assert!(commit(&manager.status, &next.id));
-    assert_eq!(manager.cancel(&next.id).unwrap().phase, Phase::Downloading);
-    update(
-        &manager.status,
-        &next.id,
-        Phase::Completed,
-        Some(Ok("done".into())),
-    );
-    let done = manager.cancel(&next.id).unwrap();
-    assert_eq!(
-        (done.phase, done.output_path.as_deref()),
-        (Phase::Completed, Some("done"))
-    );
+    assert!(sent.lock().unwrap().iter().all(|s| s.id == created.id));
+    // Events after the end are ignored, and a new watcher replaces the old one.
+    task.event(Event::Phase(Phase::Downloading));
+    let replaced = Arc::new(Mutex::new(Vec::<DownloadStatus>::new()));
+    let sink = replaced.clone();
+    let list = registry
+        .watch(Box::new(move |status| sink.lock().unwrap().push(status)))
+        .unwrap();
+    assert_eq!(list.tasks[0].phase, Phase::Completed);
+    registry.enqueue(request(1)).unwrap();
+    assert_eq!(sent.lock().unwrap().len(), 7);
+    assert_eq!(replaced.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]

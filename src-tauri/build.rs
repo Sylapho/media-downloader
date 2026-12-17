@@ -10,6 +10,9 @@ fn main() {
             "create_download",
             "cancel_download",
             "get_download_status",
+            "retry_download",
+            "watch_downloads",
+            "list_downloads",
         ]));
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")

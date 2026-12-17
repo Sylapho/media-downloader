@@ -34,56 +34,59 @@ for (const viewport of [
     await page.addInitScript((media) => {
       Object.defineProperty(window, "__TAURI_INTERNALS__", {
         value: {
+          transformCallback: () => 1,
           invoke: async (command: string) =>
             command === "get_media_info"
               ? media
-              : command === "get_destination"
-                ? {
-                    path: "C:\\Users\\Test\\Téléchargements 日本語 avec espaces",
-                    source: "default",
-                    available: true,
-                    freeBytes: 1024 ** 3,
-                    warning: null,
-                    error: null,
-                  }
-                : [
-                    {
-                      tool: "yt-dlp",
+              : command === "watch_downloads"
+                ? { limit: 2, tasks: [] }
+                : command === "get_destination"
+                  ? {
+                      path: "C:\\Users\\Test\\Téléchargements 日本語 avec espaces",
+                      source: "default",
                       available: true,
-                      version: "2026.08.19",
+                      freeBytes: 1024 ** 3,
+                      warning: null,
                       error: null,
-                    },
-                    {
-                      tool: "ffmpeg",
-                      available: true,
-                      version: "8.0.1-essentials_build-www.gyan.dev",
-                      error: null,
-                    },
-                    {
-                      tool: "ffprobe",
-                      available: false,
-                      version: null,
-                      error: {
-                        code: "not_found",
-                        message: "Install ffprobe and check again.",
+                    }
+                  : [
+                      {
+                        tool: "yt-dlp",
+                        available: true,
+                        version: "2026.08.19",
+                        error: null,
                       },
-                    },
-                    {
-                      tool: "deno",
-                      available: true,
-                      version: "2.3.0",
-                      error: null,
-                    },
-                    {
-                      tool: "node",
-                      available: false,
-                      version: null,
-                      error: {
-                        code: "not_found",
-                        message: "Install the missing alternative runtime.",
+                      {
+                        tool: "ffmpeg",
+                        available: true,
+                        version: "8.0.1-essentials_build-www.gyan.dev",
+                        error: null,
                       },
-                    },
-                  ],
+                      {
+                        tool: "ffprobe",
+                        available: false,
+                        version: null,
+                        error: {
+                          code: "not_found",
+                          message: "Install ffprobe and check again.",
+                        },
+                      },
+                      {
+                        tool: "deno",
+                        available: true,
+                        version: "2.3.0",
+                        error: null,
+                      },
+                      {
+                        tool: "node",
+                        available: false,
+                        version: null,
+                        error: {
+                          code: "not_found",
+                          message: "Install the missing alternative runtime.",
+                        },
+                      },
+                    ],
         },
       });
     }, mediaFixture);
@@ -257,26 +260,29 @@ for (const viewport of [
         localStorage.setItem("media-downloader.locale", "fr");
       Object.defineProperty(window, "__TAURI_INTERNALS__", {
         value: {
+          transformCallback: () => 1,
           invoke: async (command: string) =>
             command === "get_media_info"
               ? media
-              : command === "get_destination"
-                ? {
-                    path: "C:\\Users\\Test\\Téléchargements",
-                    source: "default",
-                    available: true,
-                    freeBytes: 1024 ** 3,
-                    warning: null,
-                    error: null,
-                  }
-                : [
-                    {
-                      tool: "ffprobe",
-                      available: false,
-                      version: null,
-                      error: { code: "not_found", message: "Rust detail." },
-                    },
-                  ],
+              : command === "watch_downloads"
+                ? { limit: 2, tasks: [] }
+                : command === "get_destination"
+                  ? {
+                      path: "C:\\Users\\Test\\Téléchargements",
+                      source: "default",
+                      available: true,
+                      freeBytes: 1024 ** 3,
+                      warning: null,
+                      error: null,
+                    }
+                  : [
+                      {
+                        tool: "ffprobe",
+                        available: false,
+                        version: null,
+                        error: { code: "not_found", message: "Rust detail." },
+                      },
+                    ],
         },
       });
     }, mediaFixture);

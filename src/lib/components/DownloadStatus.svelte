@@ -5,35 +5,44 @@
     phaseLabel,
     terminal,
     type DownloadStatus,
+    type TaskAction,
   } from "$lib/download.svelte";
   import { transferLabels } from "$lib/media-display";
   let {
     status,
     error,
-    cancelling,
-    oncheck,
+    action,
     oncancel,
+    onretry,
     onsettings,
   }: {
     status: DownloadStatus;
     error: string;
-    cancelling: boolean;
-    oncheck: () => void;
+    action: TaskAction | null;
     oncancel: () => void;
+    onretry: () => void;
     onsettings: () => void;
   } = $props();
   const progress = $derived(
     status.phase === "downloading" ? status.progress : null,
   );
+  const headingId = $derived(`download-${status.id}`);
 </script>
 
-<section
-  aria-labelledby="download-status-heading"
-  class="mt-5 min-w-0 rounded-xl border bg-card p-5"
+<article
+  aria-labelledby={headingId}
+  class="min-w-0 rounded-xl border bg-card p-5"
 >
-  <h2 id="download-status-heading" class="font-medium">
-    {t("download.heading")}
-  </h2>
+  <h3 id={headingId} class="font-medium break-words">
+    {status.title ?? status.url}
+  </h3>
+  <p class="mt-1 text-xs text-muted-foreground">
+    {status.title
+      ? `${t(`profile.${status.profile}`)} · `
+      : t(`profile.${status.profile}`)}{#if status.title}<span class="break-all"
+        >{status.url}</span
+      >{/if}
+  </p>
   <!-- Only the phase is announced: byte counts update several times a second. -->
   <p role="status" aria-live="polite" class="mt-3 font-medium">
     {phaseLabel(status.phase)}
@@ -64,6 +73,11 @@
     </p>
   {/if}
   <div aria-live="polite">
+    {#if status.phase === "queued"}<p
+        class="mt-2 text-sm text-muted-foreground"
+      >
+        {t("download.queued")}
+      </p>{/if}
     {#if status.phase === "preparing"}<p
         class="mt-2 text-sm text-muted-foreground"
       >
@@ -89,19 +103,27 @@
       </p>{/if}
     {#if error}<p role="alert" class="mt-2 text-sm">{error}</p>{/if}
   </div>
-  <p class="mt-3 text-xs text-muted-foreground">
-    {t("download.note")}
-  </p>
-  <div class="mt-3 flex flex-wrap gap-2">
-    {#if !terminal(status)}<Button
-        variant="secondary"
-        disabled={cancelling}
-        onclick={oncancel}
-        >{cancelling ? t("download.cancelling") : t("download.cancel")}</Button
-      >{/if}
-    <Button variant="ghost" onclick={oncheck}>{t("download.check")}</Button>
-    {#if status.phase === "failed"}<Button variant="ghost" onclick={onsettings}
-        >{t("download.openSettings")}</Button
-      >{/if}
-  </div>
-</section>
+  {#if status.phase !== "completed"}
+    <div class="mt-3 flex flex-wrap gap-2">
+      {#if !terminal(status)}<Button
+          variant="secondary"
+          disabled={action !== null}
+          onclick={oncancel}
+          >{action === "cancel"
+            ? t("download.cancelling")
+            : t("download.cancel")}</Button
+        >{:else}<Button
+          variant="secondary"
+          disabled={action !== null}
+          onclick={onretry}
+          >{action === "retry"
+            ? t("download.retrying")
+            : t("download.retry")}</Button
+        >{/if}
+      {#if status.phase === "failed"}<Button
+          variant="ghost"
+          onclick={onsettings}>{t("download.openSettings")}</Button
+        >{/if}
+    </div>
+  {/if}
+</article>

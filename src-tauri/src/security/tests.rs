@@ -127,7 +127,10 @@ fn production_csp_and_capabilities_match_the_thumbnail_and_command_policy() {
             "allow-use-default-destination",
             "allow-create-download",
             "allow-cancel-download",
-            "allow-get-download-status"
+            "allow-get-download-status",
+            "allow-retry-download",
+            "allow-watch-downloads",
+            "allow-list-downloads"
         ])
     );
 }
@@ -189,6 +192,9 @@ fn production_security_assets() {
         ("create_download", "https://evil.example", false),
         ("get_download_status", "https://evil.example", false),
         ("cancel_download", "https://evil.example", false),
+        ("retry_download", "https://evil.example", false),
+        ("watch_downloads", "https://evil.example", false),
+        ("list_downloads", "https://evil.example", false),
         (
             "plugin:webview|create_webview_window",
             "http://tauri.localhost",
@@ -229,6 +235,9 @@ fn production_security_assets() {
         "create_download",
         "cancel_download",
         "get_download_status",
+        "retry_download",
+        "watch_downloads",
+        "list_downloads",
     ] {
         let error = tauri::test::get_ipc_response(
             &other,

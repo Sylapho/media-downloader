@@ -31,8 +31,8 @@ export const fr: Record<MessageKey, string> = {
     "Médias publics uniquement. L’analyse récupère les métadonnées ; elle ne lance aucun téléchargement.",
 
   "home.downloads.heading": "Téléchargements",
-  "home.downloads.latest": "Dernier téléchargement disponible",
-  "home.downloads.none": "Aucun téléchargement pour l’instant",
+  "home.downloads.none": "Téléchargements en attente et récents",
+  "home.downloads.summary": "{active} en cours · {total} dans cette session",
   "home.downloads.view": "Voir les téléchargements",
   "home.download.starting": "Démarrage…",
   "home.download.start": "Télécharger la sortie choisie",
@@ -41,8 +41,10 @@ export const fr: Record<MessageKey, string> = {
 
   "queue.heading": "Rien en cours",
   "queue.body":
-    "Analysez une URL de média publique, choisissez une sortie et lancez un téléchargement. Son état apparaîtra ici.",
+    "Analysez une URL de média publique, choisissez une sortie et lancez un téléchargement. Les téléchargements en attente et récents apparaîtront ici.",
   "queue.back": "Retour à « Nouveau média »",
+  "queue.list": "Liste des téléchargements",
+  "queue.slots": "{running} sur {limit} en cours · {queued} en attente",
 
   "settings.language.heading": "Langue",
   "settings.language.description":
@@ -131,8 +133,9 @@ export const fr: Record<MessageKey, string> = {
   "processing.wav":
     "Sortie WAV FFmpeg. Décoder un audio compressé ne restaure pas les détails perdus ; le fichier peut être beaucoup plus lourd.",
 
-  "download.heading": "Téléchargement en cours",
+  "download.heading": "Dernier téléchargement",
   "download.phase.preparing": "Préparation du téléchargement",
+  "download.phase.queued": "En attente dans la file",
   "download.phase.downloading": "Téléchargement",
   "download.phase.post_processing": "Traitement de la sortie",
   "download.phase.completed": "Téléchargement terminé",
@@ -152,20 +155,28 @@ export const fr: Record<MessageKey, string> = {
   "download.progress.stream": "Flux {current} sur {total}",
   "download.preparing":
     "Nouvelle vérification du média, de la sortie choisie et de la destination.",
+  "download.queued": "Démarre automatiquement dès qu’un emplacement se libère.",
   "download.postProcessing":
     "Traitement et publication sécurisée du fichier en cours.",
   "download.failed":
     "Le téléchargement a échoué. Vérifiez la destination et les outils, puis réessayez.",
   "download.note":
-    "Un téléchargement à la fois. Cette session conserve la dernière tâche ; fermer l’application interrompt le travail en cours.",
-  "download.check": "Actualiser l’état",
+    "Jusqu’à {limit} téléchargements simultanés ; les autres attendent leur tour. Cette session conserve les téléchargements récents ; fermer l’application interrompt le travail en cours.",
   "download.openSettings": "Ouvrir les paramètres",
+  "download.retry": "Réessayer",
+  "download.retrying": "Nouvelle tentative…",
   "download.error.refresh":
-    "Impossible d’actualiser l’état du téléchargement. Vérifiez la connexion à l’application de bureau et réessayez.",
+    "Impossible d’actualiser la file de téléchargement. Vérifiez la connexion à l’application de bureau ; les mises à jour reprendront automatiquement.",
   "download.error.cancel":
     "Impossible d’annuler le téléchargement. Vérifiez son état et réessayez.",
   "download.error.start":
     "Impossible de lancer le téléchargement. Vérifiez la sortie choisie, la destination et les outils dans les paramètres, puis réessayez.",
+  "download.error.busy":
+    "La file de téléchargement est pleine. Attendez la fin d’un téléchargement ou annulez-en un, puis réessayez.",
+  "download.error.retry":
+    "Impossible de relancer le téléchargement. Vérifiez qu’il figure toujours dans la liste, puis réessayez.",
+  "download.error.connect":
+    "Impossible de charger la file de téléchargement. Rouvrez « Téléchargements » ou redémarrez l’application.",
 
   "destination.heading": "Destination des téléchargements",
   "destination.help":
@@ -293,9 +304,11 @@ export const frBackend: Record<string, string> = {
     "Les flux séparés ne peuvent pas être fusionnés avec les outils ou codecs actuels. Une source combinée est utilisée ; sa qualité peut être inférieure.",
 
   "download.busy":
-    "Un téléchargement est déjà en cours. Attendez qu’il se termine.",
+    "La file de téléchargement est pleine. Attendez la fin d’un téléchargement ou annulez-en un, puis réessayez.",
   "download.not_found":
     "Ce téléchargement n’est plus disponible dans cette session.",
+  "download.not_retryable":
+    "Seul un téléchargement échoué ou annulé peut être relancé.",
   "download.invalid_url":
     "Saisissez une URL HTTP ou HTTPS publique, sans identifiants ni adresse privée.",
   "download.analysis_failed":

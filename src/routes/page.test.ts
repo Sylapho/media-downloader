@@ -4,7 +4,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import Page from "./+page.svelte";
 import { i18n } from "$lib/i18n.svelte";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  Channel: class {
+    onmessage = () => {};
+  },
+}));
 
 describe("desktop workspace", () => {
   beforeEach(() => {
@@ -36,6 +41,7 @@ describe("desktop workspace", () => {
   });
 
   it("navigates to empty downloads, moves focus and preserves the entered URL", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({ limit: 2, tasks: [] });
     render(Page);
     await fireEvent.input(screen.getByRole("textbox"), {
       target: { value: "https://media.example.org/watch" },
@@ -60,7 +66,10 @@ describe("desktop workspace", () => {
     expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe(
       "https://media.example.org/watch",
     );
-    expect(invoke).not.toHaveBeenCalled();
+    // Opening Downloads only subscribes to the Rust queue.
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("watch_downloads", {
+      onEvent: expect.anything(),
+    });
   });
 
   it("checks dependencies only when settings opens and announces IPC errors", async () => {
