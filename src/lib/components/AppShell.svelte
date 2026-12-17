@@ -226,7 +226,9 @@
         {#if download.status}<DownloadStatus
             status={download.status}
             error={download.error}
+            cancelling={download.cancelling}
             oncheck={() => void download.check()}
+            oncancel={() => void download.cancel()}
             onsettings={() => navigate("settings")}
           />{/if}
       {:else if view === "downloads"}
@@ -234,7 +236,9 @@
           <DownloadStatus
             status={download.status}
             error={download.error}
+            cancelling={download.cancelling}
             oncheck={() => void download.check()}
+            oncancel={() => void download.cancel()}
             onsettings={() => navigate("settings")}
           />
         {:else}

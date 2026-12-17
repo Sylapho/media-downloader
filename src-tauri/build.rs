@@ -8,6 +8,7 @@ fn main() {
             "choose_destination",
             "use_default_destination",
             "create_download",
+            "cancel_download",
             "get_download_status",
         ]));
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")

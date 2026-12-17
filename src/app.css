@@ -47,3 +47,26 @@
     color: var(--primary-foreground);
   }
 }
+
+@layer components {
+  /* Native <progress>: no inline styles, compatible with style-src-attr 'none'. */
+  .download-progress {
+    @apply h-2 w-full appearance-none overflow-hidden rounded-full bg-secondary;
+    accent-color: var(--primary);
+  }
+  .download-progress::-webkit-progress-bar {
+    background: var(--secondary);
+  }
+  .download-progress::-webkit-progress-value {
+    background: var(--primary);
+    transition: width 200ms linear;
+  }
+  .download-progress::-moz-progress-bar {
+    background: var(--primary);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .download-progress::-webkit-progress-value {
+      transition: none;
+    }
+  }
+}

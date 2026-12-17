@@ -126,6 +126,7 @@ fn production_csp_and_capabilities_match_the_thumbnail_and_command_policy() {
             "allow-choose-destination",
             "allow-use-default-destination",
             "allow-create-download",
+            "allow-cancel-download",
             "allow-get-download-status"
         ])
     );
@@ -187,6 +188,7 @@ fn production_security_assets() {
         ("use_default_destination", "https://evil.example", false),
         ("create_download", "https://evil.example", false),
         ("get_download_status", "https://evil.example", false),
+        ("cancel_download", "https://evil.example", false),
         (
             "plugin:webview|create_webview_window",
             "http://tauri.localhost",
@@ -225,6 +227,7 @@ fn production_security_assets() {
         "choose_destination",
         "use_default_destination",
         "create_download",
+        "cancel_download",
         "get_download_status",
     ] {
         let error = tauri::test::get_ipc_response(
