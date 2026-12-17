@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    extractor::normalize_metadata,
+    extractor::{normalize_metadata, ExtractionErrorCode},
     process::{ProcessRequest, ProcessRunner},
 };
 use std::sync::OnceLock;
@@ -249,6 +249,35 @@ struct HttpFixture {
     base: String,
     task: tokio::task::JoinHandle<()>,
 }
+fn fixture_file(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "sample.mp4" => include_bytes!("../../tests/fixtures/download/sample.mp4"),
+        "sample.mpd" => include_bytes!("../../tests/fixtures/download/sample.mpd"),
+        "init-stream0.m4s" => include_bytes!("../../tests/fixtures/download/init-stream0.m4s"),
+        "init-stream1.m4s" => include_bytes!("../../tests/fixtures/download/init-stream1.m4s"),
+        "chunk-stream0-00001.m4s" => {
+            include_bytes!("../../tests/fixtures/download/chunk-stream0-00001.m4s")
+        }
+        "chunk-stream1-00001.m4s" => {
+            include_bytes!("../../tests/fixtures/download/chunk-stream1-00001.m4s")
+        }
+        // Well-formed HTTP, but not a usable DASH manifest.
+        "malformed.mpd" => b"<?xml version=\"1.0\"?><MPD><Period><AdaptationSet",
+        _ => return None,
+    })
+}
+/// Fault injected by a path prefix such as `/truncated/sample.mpd`. The manifest
+/// itself is always served intact; faults apply to the segments it references.
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    None,
+    /// Media segments announce their full length and close the connection halfway.
+    Truncated,
+    /// Media segments trickle out in small pieces, to be cancelled mid-transfer.
+    Slow,
+    /// Initialization segments are replaced by same-length garbage.
+    Corrupt,
+}
 impl HttpFixture {
     async fn start() -> Self {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -269,36 +298,47 @@ impl HttpFixture {
                     let text = String::from_utf8_lossy(&request);
                     let mut words = text.split_whitespace();
                     let method = words.next().unwrap_or("");
-                    let path = words.next().unwrap_or("");
-                    let bytes: &[u8] = match path {
-                        "/sample.mp4" => include_bytes!("../../tests/fixtures/download/sample.mp4"),
-                        "/sample.mpd" => include_bytes!("../../tests/fixtures/download/sample.mpd"),
-                        "/init-stream0.m4s" => {
-                            include_bytes!("../../tests/fixtures/download/init-stream0.m4s")
-                        }
-                        "/init-stream1.m4s" => {
-                            include_bytes!("../../tests/fixtures/download/init-stream1.m4s")
-                        }
-                        "/chunk-stream0-00001.m4s" => {
-                            include_bytes!("../../tests/fixtures/download/chunk-stream0-00001.m4s")
-                        }
-                        "/chunk-stream1-00001.m4s" => {
-                            include_bytes!("../../tests/fixtures/download/chunk-stream1-00001.m4s")
-                        }
-                        _ => {
-                            let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
-                            return;
-                        }
+                    let path = words.next().unwrap_or("").trim_start_matches('/');
+                    let (fault, name) = match path.split_once('/') {
+                        Some(("truncated", name)) => (Fault::Truncated, name),
+                        Some(("slow", name)) => (Fault::Slow, name),
+                        Some(("corrupt", name)) => (Fault::Corrupt, name),
+                        _ => (Fault::None, path),
                     };
-                    let content_type = if path.ends_with("mpd") {
+                    let Some(bytes) = fixture_file(name) else {
+                        let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                        return;
+                    };
+                    let content_type = if name.ends_with("mpd") {
                         "application/dash+xml"
                     } else {
                         "video/mp4"
                     };
                     let header = format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
                     let _ = socket.write_all(header.as_bytes()).await;
-                    if method != "HEAD" {
-                        let _ = socket.write_all(bytes).await;
+                    if method == "HEAD" {
+                        return;
+                    }
+                    let media = name.starts_with("chunk-");
+                    match fault {
+                        Fault::Truncated if media => {
+                            let _ = socket.write_all(&bytes[..bytes.len() / 2]).await;
+                            // Dropping the socket ends the response early.
+                        }
+                        Fault::Slow if media => {
+                            for piece in bytes.chunks(256) {
+                                if socket.write_all(piece).await.is_err() {
+                                    return;
+                                }
+                                tokio::time::sleep(Duration::from_millis(200)).await;
+                            }
+                        }
+                        Fault::Corrupt if name.starts_with("init-") => {
+                            let _ = socket.write_all(&vec![0xA5; bytes.len()]).await;
+                        }
+                        _ => {
+                            let _ = socket.write_all(bytes).await;
+                        }
                     }
                 });
             }
@@ -686,6 +726,147 @@ async fn real_offline_http_download_and_ffmpeg_merge() {
     assert_eq!(fs::read_dir(chosen).unwrap().count(), 4);
 }
 
+/// Extracts `url` from the local fixture with the installed tools, then downloads it.
+async fn real_download(
+    url: &str,
+    profile: DownloadProfile,
+    directory: &Path,
+    cancel: watch::Receiver<bool>,
+    events: impl Fn(Event) + Sync,
+) -> Result<String, DownloadError> {
+    let resolver = LocalExecutables::from_environment();
+    let runner = TokioProcessRunner;
+    let support = ProcessingSupport::detect(&runner, &resolver).await;
+    assert!(
+        support.ffmpeg && support.ffprobe,
+        "install supported processing tools"
+    );
+    let media = YtDlpExtractor::new(&runner, &resolver)
+        .extract_fixture(url)
+        .await
+        .unwrap();
+    let intent = execution_intent(&media, profile, &support).unwrap();
+    let ffmpeg = processing_path(&intent, &resolver).unwrap();
+    execute(
+        destinations::validate_destination(directory).unwrap(),
+        media,
+        intent,
+        url.to_owned(),
+        resolver.resolve(Tool::YtDlp).unwrap(),
+        None,
+        ffmpeg,
+        cancel,
+        events,
+        || true,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "installed yt-dlp, FFmpeg and ffprobe required; real download from an offline local HTTP fixture"]
+async fn real_offline_interrupted_and_corrupt_transfers_never_publish() {
+    let fixture = HttpFixture::start().await;
+    for (fault, profile) in [
+        ("truncated", DownloadProfile::SourceAudio),
+        ("truncated", DownloadProfile::BestVideo),
+        ("corrupt", DownloadProfile::BestVideo),
+    ] {
+        let temp = Temp::new();
+        let error = real_download(
+            &format!("{}/{fault}/sample.mpd", fixture.base),
+            profile,
+            &temp.0,
+            idle(),
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::ProcessFailed, "{fault} {profile:?}");
+        assert_eq!(
+            fs::read_dir(&temp.0).unwrap().count(),
+            0,
+            "{fault} {profile:?}: no partial, staging or published file survives"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "installed yt-dlp, FFmpeg and ffprobe required; real download from an offline local HTTP fixture"]
+async fn real_offline_cancellation_during_a_slow_transfer_stops_promptly() {
+    let fixture = HttpFixture::start().await;
+    let temp = Temp::new();
+    let (cancel, receiver) = watch::channel(false);
+    let transferring = tokio::sync::Notify::new();
+    let url = format!("{}/slow/sample.mpd", fixture.base);
+    let download = real_download(
+        &url,
+        DownloadProfile::SourceAudio,
+        &temp.0,
+        receiver,
+        |event| {
+            // The intact initialization segment reports progress first; the
+            // slow media segment is still in flight when the task is cancelled.
+            if let Event::Progress(_) = event {
+                transferring.notify_one();
+            }
+        },
+    );
+    let trigger = async {
+        transferring.notified().await;
+        cancel.send(true).unwrap();
+        Instant::now()
+    };
+    let (result, cancelled_at) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(download, trigger)
+    })
+    .await
+    .expect("the slow transfer must be cancellable");
+    assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
+    // The slow segment alone would take several more seconds to arrive.
+    assert!(cancelled_at.elapsed() < Duration::from_secs(3));
+    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
+}
+
+#[tokio::test]
+#[ignore = "installed yt-dlp, FFmpeg and ffprobe required; real download from an offline local HTTP fixture"]
+async fn real_offline_malformed_and_missing_manifests_fail_extraction() {
+    let fixture = HttpFixture::start().await;
+    let resolver = LocalExecutables::from_environment();
+    let runner = TokioProcessRunner;
+    for (name, expected) in [
+        ("malformed.mpd", ExtractionErrorCode::UnsupportedContent),
+        ("missing.mpd", ExtractionErrorCode::NetworkError),
+    ] {
+        let error = YtDlpExtractor::new(&runner, &resolver)
+            .extract_fixture(&format!("{}/{name}", fixture.base))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, expected, "{name}");
+        let serialized = serde_json::to_string(&error).unwrap();
+        assert!(!serialized.contains("127.0.0.1"), "{serialized}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "installed yt-dlp, FFmpeg and ffprobe required; real download from an offline local HTTP fixture"]
+async fn real_offline_repeated_downloads_never_overwrite_each_other() {
+    let fixture = HttpFixture::start().await;
+    let temp = Temp::new();
+    let url = format!("{}/sample.mpd", fixture.base);
+    let first = real_download(&url, DownloadProfile::SourceAudio, &temp.0, idle(), |_| {})
+        .await
+        .unwrap();
+    let original = fs::read(&first).unwrap();
+    let second = real_download(&url, DownloadProfile::SourceAudio, &temp.0, idle(), |_| {})
+        .await
+        .unwrap();
+    assert_ne!(first, second);
+    assert!(second.ends_with(" (1).m4a"), "{second}");
+    assert_eq!(fs::read(&first).unwrap(), original);
+    assert_eq!(fs::read(&second).unwrap(), original);
+    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 2);
+}
+
 #[test]
 fn progress_parsing_never_invents_totals_and_tolerates_malformed_fields() {
     let ids = vec!["137".to_owned(), "140".to_owned()];
@@ -1028,8 +1209,14 @@ fn concurrent_submissions_respect_the_limit_and_the_unfinished_cap() {
         MAX_UNFINISHED - 2
     );
     // Cancelling everything makes room again without starting cancelled work.
-    for id in &ids {
-        registry.cancel(id).unwrap();
+    // Queued tasks go first: cancelling a running task frees its slot, and the
+    // oldest task still queued at that moment rightly starts in it.
+    let (queued, active): (Vec<_>, Vec<_>) = list
+        .tasks
+        .iter()
+        .partition(|task| task.phase == Phase::Queued);
+    for task in queued.into_iter().chain(active) {
+        registry.cancel(&task.id).unwrap();
     }
     eventually(|| running(&manager) == 0);
     assert_eq!(fake.started().len(), 2);

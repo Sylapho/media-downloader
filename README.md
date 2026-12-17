@@ -48,6 +48,7 @@ The application shell runs locally; the downloader features are being developed 
 - [x] [DOWNLOAD-005: Cancel downloads and clean up subprocesses safely](https://github.com/Sylapho/media-downloader/issues/12)
 - [x] [UI-003: Build the download flow and live download cards](https://github.com/Sylapho/media-downloader/issues/13)
 - [x] [DOWNLOAD-006: Add an in-memory queue and concurrency limits](https://github.com/Sylapho/media-downloader/issues/15)
+- [x] [QA-001: Add offline download integration and failure-regression coverage](https://github.com/Sylapho/media-downloader/issues/14)
 
 Later milestones include persistent history, packaging of external tools, and native installers. See [GitHub Issues](https://github.com/Sylapho/media-downloader/issues) for progress.
 
@@ -277,15 +278,17 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked authorized_public_url_i
 
 This real-tool check is also ignored in the default suite and CI and downloads no media.
 
-The real offline download test uses the committed one-second synthetic DASH fixture,
+The real offline download tests use the committed one-second synthetic DASH fixture,
 an ephemeral loopback HTTP server, installed yt-dlp/FFmpeg/ffprobe, and ffprobe checks
-of merged MKV, source AAC, MP3 and WAV streams. It also tests HTTP failure and cleanup:
+of merged MKV, source AAC, MP3 and WAV streams. The server also injects interrupted,
+slow and corrupt segments and malformed or missing manifests, to check failures,
+cancellation mid-transfer, name collisions and cleanup (see [docs/TESTING.md](docs/TESTING.md)):
 
 ```bash
-cargo test --manifest-path src-tauri/Cargo.toml --locked --features custom-protocol real_offline_http_download_and_ffmpeg_merge -- --ignored
+cargo test --manifest-path src-tauri/Cargo.toml --locked --features custom-protocol real_offline_ -- --ignored
 ```
 
-This test is opt-in locally and explicitly run in CI after installing pinned,
+These tests are opt-in locally and explicitly run in CI after installing pinned,
 SHA-256-verified media tools with `tests/install-media-test-tools.ps1`. Fixture
 requests stay on loopback; production commands continue to reject private URLs.
 The ordinary Rust suite needs no media tools and covers streaming process faults,
@@ -319,7 +322,9 @@ The first command compiles the frontend and desktop executable without generatin
 
 ### Continuous integration
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on pull requests and pushes to `main`. It installs dependencies from `pnpm-lock.yaml`, checks frontend formatting, lint and types, runs Vitest, builds the frontend, installs Chromium's headless shell and runs the layout tests, checks Rust formatting, runs Cargo check, Clippy and tests with `Cargo.lock`, runs the offline real-tool download/processing test, and compiles the desktop application without installers.
+Before merging, follow the checklist, manual desktop check and idle memory/CPU measurement in [docs/TESTING.md](docs/TESTING.md).
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on pull requests and pushes to `main`. It installs dependencies from `pnpm-lock.yaml`, checks frontend formatting, lint and types, runs Vitest, builds the frontend, installs Chromium's headless shell and runs the layout tests, checks Rust formatting, runs Cargo check, Clippy and tests with `Cargo.lock`, runs the offline real-tool download, failure and cancellation tests, and compiles the desktop application without installers.
 
 The workflow targets `windows-latest`, which supplies Visual Studio/MSVC and the Windows SDK. It uses Node 24, the pinned pnpm version and stable Rust with rustfmt/Clippy. Tests do not open a WebView; interactive local development requires WebView2. Linux and macOS runners are not configured by this ticket and would need their Tauri native prerequisites.
 

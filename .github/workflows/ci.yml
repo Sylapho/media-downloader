@@ -57,7 +57,7 @@ jobs:
       - name: Install pinned media tools for offline integration test
         shell: pwsh
         run: ./tests/install-media-test-tools.ps1 -Directory "$env:RUNNER_TEMP/media-download-tools"
-      - name: Download and process the offline HTTP fixture with real tools
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --features custom-protocol real_offline_http_download_and_ffmpeg_merge -- --ignored
+      - name: Download, fail and cancel against the offline HTTP fixture with real tools
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --features custom-protocol real_offline_ -- --ignored
       - name: Build desktop application (without installers)
         run: pnpm tauri build --debug --no-bundle -- --locked
